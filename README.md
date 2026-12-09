@@ -1,31 +1,15 @@
-# tiff-predictor
+# `tiff-predictor`
 
-SIMD-accelerated **TIFF Predictor 2** (horizontal differencing) and **Predictor 3**
-(floating-point byte-plane differencing), plus 2/4/8-byte **byte-plane shuffle / unshuffle**.
+**SIMD-accelerated TIFF Predictor 2 (horizontal differencing), Predictor 3 (floating-point byte-plane differencing), and 2/4/8-byte plane shuffle/unshuffle.** Pure buffer-in / buffer-out, zero dependencies. Extracted from [cogzilla](https://github.com/moradology/cogzilla).
 
-Pure buffer-in / buffer-out. No I/O, no codecs, **zero dependencies**.
+Not yet published to crates.io.
 
-- **AVX2** (x86_64, runtime-detected), **NEON** (aarch64) and **wasm128** (`simd128`, compile-time)
-  kernels, each with a scalar fallback that produces bit-identical results.
-- Predictor 2: in-place decode/encode for 1/2/4/8-byte samples, little- or big-endian, any
-  samples-per-pixel stride.
-- Predictor 3: decode to `f32` / `f64` / `f16` (as `f32` or raw bits) and encode back; NaN
-  payloads, signed zeros and subnormals round-trip bit-exactly.
-- Byte-plane `shuffle_planes_{2,4,8}` / `unshuffle_planes_{2,4,8}` (Blosc / Zarr style).
-- `f16_to_f32` / `f32_to_f16_bits` helpers.
-
-```toml
-[dependencies]
-tiff-predictor = "0.1"
-```
-
-## Quickstart
+## Example
 
 ```rust
-use tiff_predictor::{predictor2, predictor3, ByteOrder, TileLayout};
+use tiff_predictor::{ByteOrder, TileLayout, predictor2, predictor3};
 
-// Predictor 2: undo horizontal differencing in place on a decompressed tile.
-// 4x1 RGB u8 tile: 3 interleaved samples per pixel.
+// Predictor 2: undo horizontal differencing in place on a 4x1 RGB u8 tile.
 let layout = TileLayout::new(4, 1, 3);
 let mut rgb = vec![10u8, 20, 30, 1, 1, 1, 1, 1, 1, 1, 1, 1];
 predictor2::decode_in_place(&mut rgb, layout, 1, ByteOrder::Little).unwrap();
@@ -42,39 +26,36 @@ predictor3::decode_f32(&tile, layout, &mut decoded).unwrap();
 assert_eq!(decoded, pixels);
 ```
 
-## API at a glance
+## Layout and API
 
 | Module | Functions |
-|--------|-----------|
-| `predictor2` | `decode_in_place`, `encode_in_place` — `&mut [u8]`, widths 1/2/4/8, either `ByteOrder` |
-| `predictor3` | `decode_{f32,f64,f16,f16_bits}` (`&[u8]` → `&mut [T]`), `…_in_place` variants that consume the input, `encode_{f32,f64,f16,f16_bits}` (`&[T]` → `&mut [u8]`), `encode_in_place` |
+| :--- | :--- |
+| `predictor2` | `decode_in_place`, `encode_in_place` on `&mut [u8]` (1/2/4/8-byte widths, either `ByteOrder`, any stride) |
+| `predictor3` | `decode_{f32,f64,f16,f16_bits}`, `*_in_place`, `encode_{f32,f64,f16,f16_bits}`, `encode_in_place` |
 | `shuffle` | `shuffle_planes_{2,4,8}`, `unshuffle_planes_{2,4,8}` |
 | root | `TileLayout`, `ByteOrder`, `Error`, `f16_to_f32`, `f32_to_f16_bits` |
 
-Decoded Predictor 3 buffers are **band-planar** (`dst[band * width * height + y * width + x]`);
-for single-band tiles that is plain row-major. See the `predictor3` module docs for details.
+**Note on Predictor 3 layout:** decoded Predictor 3 output is **band-planar** (`dst[band * width * height + y * width + x]`), not pixel-interleaved. NaN payloads, signed zeros, and subnormals round-trip bit-exactly.
 
-## SIMD coverage
+## SIMD status
 
 | Operation | AVX2 | NEON | wasm128 |
-|-----------|:----:|:----:|:-------:|
-| P2 decode `u8` (1 and 3 samples/pixel) | ✓ | ✓ | ✓ |
-| P2 decode LE `u16` / `u32` (1 sample/pixel) | ✓ | ✓ | ✓ |
-| P2 encode LE 1/2/4/8-byte (1 sample/pixel), `u8` ×3 | ✓ | ✓ | scalar |
-| P3 decode `f32` prefix-sum + plane transpose (1 band) | ✓ | ✓ | ✓ |
-| P3 decode `f32` 3-band fused deinterleave | ✓ | ✓ | scalar transpose |
-| P3 encode `f32` shuffle + differencing | ✓ | ✓ | scalar |
-| `unshuffle_planes_{2,4,8}` | autovec | autovec | ✓ |
-| `shuffle_planes_4` | ✓ | ✓ | scalar |
+| :--- | :---: | :---: | :---: |
+| P2 decode `u8` (1 & 3 spp) | yes | yes | yes |
+| P2 decode LE `u16` / `u32` (1 spp) | yes | yes | yes |
+| P2 encode LE 1/2/4/8-byte (1 spp), `u8` ×3 | yes | yes | scalar |
+| P3 decode `f32` (1 band) | yes | yes | yes |
+| P3 decode `f32` (3-band fused deinterleave) | yes | yes | scalar transpose |
+| P3 encode `f32` | yes | yes | scalar |
+| `unshuffle_planes_{2,4,8}` | autovec | autovec | yes |
+| `shuffle_planes_4` | yes | yes | scalar |
 
-wasm128 kernels are used when compiled with `-C target-feature=+simd128`; otherwise the scalar
-fallback is used.
+**Verification caveat:** AVX2 and scalar paths are tested on `x86_64`, and `wasm32-unknown-unknown` (with and without `-C target-feature=+simd128`) is type-checked in CI. The `aarch64` NEON code was carried over from `cogzilla` with stats-removal edits and has not yet been compiled or run in this repo's CI.
 
-## Origin
+## What this is not
 
-Extracted from the [cogzilla](https://github.com/moradology/cogzilla) COG decoder, with the
-raster-slab and nodata-statistics fusion removed.
+No TIFF container parser (see `cog-header`), no DEFLATE/ZSTD compression, no sub-byte unpacking, no complex-float types, and no nodata/statistics fusion.
 
 ## License
 
-MIT
+[MIT](LICENSE)
