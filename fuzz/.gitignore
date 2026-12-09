@@ -1,0 +1,5 @@
+target/
+artifacts/
+coverage/
+# Generated corpus entries; hand-picked seeds live in seeds/.
+corpus/

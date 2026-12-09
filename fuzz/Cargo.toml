@@ -1,0 +1,33 @@
+[package]
+name = "tiff-predictor-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+arbitrary = { version = "1", features = ["derive"] }
+tiff-predictor = { path = ".." }
+
+# Keep the fuzz crate out of any parent workspace.
+[workspace]
+
+[[bin]]
+name = "p2_layout"
+path = "fuzz_targets/p2_layout.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "p3_planes"
+path = "fuzz_targets/p3_planes.rs"
+test = false
+doc = false
+bench = false
+
+[profile.release]
+debug = 1

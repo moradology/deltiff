@@ -1,0 +1,181 @@
+//! `p2_layout(layout, byte_order, sample_width, alignment, bytes)`
+//!
+//! Predictor 2 encode and decode are each checked independently against a scalar
+//! wrapping-arithmetic reference, then round-tripped. Buffers start at offsets 0..=31 inside a
+//! padded backing allocation, may be one byte short or oversized, and the padding and any tail
+//! beyond the tile must be left untouched. Extreme layouts paired with tiny buffers must be
+//! rejected without modifying the buffer.
+#![no_main]
+
+use arbitrary::Arbitrary;
+use libfuzzer_sys::fuzz_target;
+use tiff_predictor::{ByteOrder, Error, TileLayout, predictor2};
+
+const PAD: u8 = 0xA5;
+
+#[derive(Debug, Arbitrary)]
+enum Len {
+    Exact,
+    OneShort,
+    Oversized(u8),
+}
+
+#[derive(Debug, Arbitrary)]
+struct Input {
+    /// Small widths cluster around the 8/16/32/48-sample vector boundaries.
+    width: u8,
+    height: u8,
+    /// Selects strides 1, 2, 3, 4 (and occasionally larger).
+    spp: u8,
+    width_sel: u8,
+    big_endian: bool,
+    alignment: u8,
+    len: Len,
+    /// Occasionally use an absurd layout with a tiny real buffer.
+    extreme: Option<(u8, u8)>,
+    bytes: Vec<u8>,
+}
+
+fn load(c: &[u8], bo: ByteOrder) -> u64 {
+    let mut v = 0u64;
+    match bo {
+        ByteOrder::Little => c.iter().rev().for_each(|&b| v = (v << 8) | u64::from(b)),
+        ByteOrder::Big => c.iter().for_each(|&b| v = (v << 8) | u64::from(b)),
+    }
+    v
+}
+
+fn store(mut v: u64, out: &mut [u8], bo: ByteOrder) {
+    let n = out.len();
+    for i in 0..n {
+        let byte = v as u8;
+        v >>= 8;
+        match bo {
+            ByteOrder::Little => out[i] = byte,
+            ByteOrder::Big => out[n - 1 - i] = byte,
+        }
+    }
+}
+
+/// Scalar reference: `encode = true` differences, `false` prefix-sums, per channel, wrapping
+/// at the sample width.
+fn reference(buf: &[u8], l: TileLayout, bps: usize, bo: ByteOrder, encode: bool) -> Vec<u8> {
+    let mask = if bps == 8 {
+        u64::MAX
+    } else {
+        (1u64 << (8 * bps)) - 1
+    };
+    let mut out = buf.to_vec();
+    let spr = l.width * l.samples_per_pixel;
+    let row = spr * bps;
+    for y in 0..l.height {
+        let r = &mut out[y * row..(y + 1) * row];
+        let order: Box<dyn Iterator<Item = usize>> = if encode {
+            Box::new((l.samples_per_pixel..spr).rev())
+        } else {
+            Box::new(l.samples_per_pixel..spr)
+        };
+        for i in order {
+            let cur = load(&r[i * bps..][..bps], bo);
+            let prev = load(&r[(i - l.samples_per_pixel) * bps..][..bps], bo);
+            let v = if encode {
+                cur.wrapping_sub(prev)
+            } else {
+                cur.wrapping_add(prev)
+            };
+            store(v & mask, &mut r[i * bps..][..bps], bo);
+        }
+    }
+    out
+}
+
+fuzz_target!(|inp: Input| {
+    let bps = [1usize, 2, 4, 8][usize::from(inp.width_sel % 4)];
+    let bo = if inp.big_endian {
+        ByteOrder::Big
+    } else {
+        ByteOrder::Little
+    };
+    let off = usize::from(inp.alignment % 32);
+
+    if let Some((a, b)) = inp.extreme {
+        // Extreme dimensions with a tiny real buffer: must fail cleanly and touch nothing.
+        let l = TileLayout::new(
+            usize::MAX >> (a % 16),
+            1 + (usize::MAX >> (32 + b % 32)),
+            1 + usize::from(b % 4),
+        );
+        let mut buf = inp.bytes.clone();
+        buf.truncate(4096);
+        let keep = buf.clone();
+        assert!(matches!(
+            predictor2::decode_in_place(&mut buf, l, bps, bo),
+            Err(Error::SizeMismatch { .. })
+        ));
+        assert!(predictor2::encode_in_place(&mut buf, l, bps, bo).is_err());
+        assert_eq!(buf, keep);
+        return;
+    }
+
+    let spp = match inp.spp % 8 {
+        0 | 1 => 1,
+        2 => 3,
+        3 => 4,
+        4 => 2,
+        n => usize::from(n) + 1,
+    };
+    let l = TileLayout::new(
+        usize::from(inp.width % 64),
+        usize::from(inp.height % 5),
+        spp,
+    );
+    let need = l.width * l.height * spp * bps;
+    let len = match inp.len {
+        Len::Exact => need,
+        Len::OneShort => need.saturating_sub(1),
+        Len::Oversized(n) => need + usize::from(n % 64),
+    };
+    let mut data: Vec<u8> = inp.bytes.iter().copied().cycle().take(len).collect();
+    data.resize(len, 0x5A);
+
+    let mut backing = vec![PAD; off + len + 16];
+    backing[off..off + len].copy_from_slice(&data);
+
+    if len < need {
+        let keep = backing.clone();
+        assert!(predictor2::encode_in_place(&mut backing[off..off + len], l, bps, bo).is_err());
+        assert!(predictor2::decode_in_place(&mut backing[off..off + len], l, bps, bo).is_err());
+        assert_eq!(backing, keep);
+        return;
+    }
+
+    // Encode, independently of decode.
+    let want_enc = reference(&data[..need], l, bps, bo, true);
+    predictor2::encode_in_place(&mut backing[off..off + len], l, bps, bo).unwrap();
+    assert_eq!(&backing[off..off + need], &want_enc[..], "encode");
+    assert_eq!(
+        &backing[off + need..off + len],
+        &data[need..],
+        "encode touched tail"
+    );
+
+    // Decode of arbitrary bytes, independently of encode.
+    let mut dec = backing.clone();
+    dec[off..off + len].copy_from_slice(&data);
+    let want_dec = reference(&data[..need], l, bps, bo, false);
+    predictor2::decode_in_place(&mut dec[off..off + len], l, bps, bo).unwrap();
+    assert_eq!(&dec[off..off + need], &want_dec[..], "decode");
+    assert_eq!(
+        &dec[off + need..off + len],
+        &data[need..],
+        "decode touched tail"
+    );
+
+    // Round trip.
+    predictor2::decode_in_place(&mut backing[off..off + len], l, bps, bo).unwrap();
+    assert_eq!(&backing[off..off + len], &data[..], "round trip");
+
+    for b in backing[..off].iter().chain(&backing[off + len..]) {
+        assert_eq!(*b, PAD, "padding modified");
+    }
+});

@@ -134,3 +134,34 @@ jobs:
       - uses: obi1kenobi/cargo-semver-checks-action@v2
         with:
           baseline-rev: ${{ github.event.pull_request.base.sha }}
+
+  # Short cargo-fuzz smoke run of both targets on AVX2 and NEON, seeded from fuzz/seeds/.
+  fuzz:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@nightly
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-fuzz
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: fuzz
+      - name: Fuzz p2_layout (60s)
+        run: |
+          mkdir -p fuzz/corpus/p2_layout
+          cargo fuzz run p2_layout fuzz/corpus/p2_layout fuzz/seeds/p2_layout -- -max_total_time=60
+      - name: Fuzz p3_planes (60s)
+        run: |
+          mkdir -p fuzz/corpus/p3_planes
+          cargo fuzz run p3_planes fuzz/corpus/p3_planes fuzz/seeds/p3_planes -- -max_total_time=60
+      - name: Upload crash artifacts
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-artifacts-${{ matrix.os }}
+          path: fuzz/artifacts
