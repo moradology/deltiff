@@ -197,6 +197,14 @@ macro_rules! check_type {
         ch[off..off + need].copy_from_slice(&chunky(&samples, l, $n));
         predictor3::encode_in_place(&mut ch[off..off + len], l, $n).unwrap();
         assert_eq!(&ch[off..off + need], &want_enc[..], "encode_in_place");
+        assert!(
+            ch[..off].iter().chain(&ch[off + len..]).all(|&b| b == PAD),
+            "encode_in_place padding modified"
+        );
+        assert!(
+            ch[off + need..off + len].iter().all(|&b| b == PAD),
+            "encode_in_place touched tail"
+        );
         let mut ch2 = vec![0u8; need];
         ch2.copy_from_slice(&chunky(&samples, l, $n));
         predictor3::encode_in_place_with_scratch(&mut ch2, l, $n, &mut scratch).unwrap();

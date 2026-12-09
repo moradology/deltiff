@@ -170,6 +170,9 @@ fuzz_target!(|inp: Input| {
         &data[need..],
         "decode touched tail"
     );
+    for b in dec[..off].iter().chain(&dec[off + len..]) {
+        assert_eq!(*b, PAD, "decode padding modified");
+    }
 
     // Round trip.
     predictor2::decode_in_place(&mut backing[off..off + len], l, bps, bo).unwrap();
