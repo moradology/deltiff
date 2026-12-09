@@ -33,7 +33,10 @@ jobs:
           RUSTFLAGS: -C target-feature=+simd128
       - name: Package contents
         run: |
-          cargo package --list --allow-dirty | tee /tmp/pkg.txt
+          set -euo pipefail
+          cargo package --list --allow-dirty > /tmp/pkg.txt
+          cat /tmp/pkg.txt
+          test -s /tmp/pkg.txt
           ! grep -q '^fuzz/' /tmp/pkg.txt
 
   # Native execution: AVX2 on x86_64 and NEON on aarch64, each with a forced-scalar control run.
