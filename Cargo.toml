@@ -1,0 +1,17 @@
+[package]
+name = "tiff-predictor"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+license = "MIT"
+repository = "https://github.com/moradology/tiff-predictor"
+description = "SIMD-accelerated TIFF Predictor 2 and 3 (horizontal differencing, floating-point) plus byte-plane shuffle/unshuffle"
+readme = "README.md"
+keywords = ["tiff", "geotiff", "predictor", "simd", "compression"]
+categories = ["encoding", "multimedia::images", "algorithms"]
+
+[dependencies]
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+unreachable_pub = "warn"
