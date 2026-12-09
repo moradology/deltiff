@@ -12,11 +12,11 @@
 //! # Safety contract
 //!
 //! Every `unsafe fn` here requires the SIMD feature its module is compiled for: AVX2 on
-//! `x86_64` (callers check `rows::simd_available`), NEON on `aarch64` (mandatory), or
+//! `x86_64` (callers check `rows::simd_available`), NEON on `aarch64` (cfg-gated on `target_feature = "neon"`), or
 //! `simd128` on `wasm32` (compile-time). Functions taking pointers additionally document how
 //! many bytes must be readable/writable from each pointer in their `# Safety` section.
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
 pub(crate) mod ops {
     use core::arch::aarch64::*;
 
@@ -143,7 +143,7 @@ pub(crate) mod ops {
 // Inverse Predictor 2 & Predictor 3 Decode Primitives
 // ============================================================================
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
 pub(crate) mod decode {
     use core::arch::aarch64::*;
 

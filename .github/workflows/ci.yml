@@ -59,6 +59,11 @@ jobs:
         run: cargo test
         env:
           RUSTFLAGS: --cfg tiff_predictor_force_scalar
+      - name: Test (aarch64 without NEON feature)
+        if: runner.arch == 'ARM64'
+        run: cargo test --lib
+        env:
+          RUSTFLAGS: -C target-feature=-neon
 
   # wasm32: type-check the browser target and execute the test suite under wasmtime,
   # with simd128 and as a scalar control.

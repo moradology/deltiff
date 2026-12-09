@@ -11,9 +11,12 @@ use crate::ByteOrder;
 /// # Safety
 /// On `x86_64`, caller must verify `is_x86_feature_detected!("avx2")`. On `aarch64`, NEON is
 /// mandatory.
-#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+#[cfg(any(
+    all(target_arch = "aarch64", target_feature = "neon"),
+    target_arch = "x86_64"
+))]
 #[cfg_attr(target_arch = "x86_64", target_feature(enable = "avx2"))]
-#[cfg_attr(target_arch = "aarch64", inline(always))]
+#[cfg_attr(all(target_arch = "aarch64", target_feature = "neon"), inline(always))]
 unsafe fn diff_stride1_simd<const ELEM_BYTES: usize>(row: &mut [u8]) {
     use crate::simd::ops;
     let byte_len = (row.len() / ELEM_BYTES) * ELEM_BYTES;
@@ -84,7 +87,7 @@ unsafe fn diff_stride1_simd<const ELEM_BYTES: usize>(row: &mut [u8]) {
 ///
 /// # Safety
 /// Must be called on an `aarch64` target (NEON is mandatory).
-#[cfg(target_arch = "aarch64")]
+#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
 #[inline(always)]
 unsafe fn diff_u8_stride3_neon(row: &mut [u8]) {
     use core::arch::aarch64::*;
@@ -186,7 +189,7 @@ unsafe fn diff_u8_stride3_avx2(row: &mut [u8]) {
 /// # Safety
 /// On `x86_64`, caller must verify `is_x86_feature_detected!("avx2")`.
 #[cfg(any(
-    target_arch = "aarch64",
+    all(target_arch = "aarch64", target_feature = "neon"),
     target_arch = "x86_64",
     all(target_arch = "wasm32", target_feature = "simd128")
 ))]
@@ -221,7 +224,7 @@ pub(crate) unsafe fn prefix_sum_stride1_simd(row: &mut [u8]) {
 /// # Safety
 /// On `x86_64`, caller must verify `is_x86_feature_detected!("avx2")`.
 #[cfg(any(
-    target_arch = "aarch64",
+    all(target_arch = "aarch64", target_feature = "neon"),
     target_arch = "x86_64",
     all(target_arch = "wasm32", target_feature = "simd128")
 ))]
@@ -290,7 +293,7 @@ pub(crate) fn diff_bytes_from(src: &[u8], dst: &mut [u8], stride: usize) {
     let head = stride.min(len);
     dst[..head].copy_from_slice(&src[..head]);
     let mut i = head;
-    #[cfg(target_arch = "aarch64")]
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
     if simd_available() {
         use core::arch::aarch64::*;
         while i + 16 <= len {
@@ -369,7 +372,7 @@ pub(crate) fn simd_available() -> bool {
 
 #[cfg(all(
     any(
-        target_arch = "aarch64",
+        all(target_arch = "aarch64", target_feature = "neon"),
         all(target_arch = "wasm32", target_feature = "simd128")
     ),
     not(tiff_predictor_force_scalar)
@@ -382,7 +385,7 @@ pub(crate) fn simd_available() -> bool {
 #[cfg(any(
     tiff_predictor_force_scalar,
     not(any(
-        target_arch = "aarch64",
+        all(target_arch = "aarch64", target_feature = "neon"),
         target_arch = "x86_64",
         all(target_arch = "wasm32", target_feature = "simd128")
     ))
@@ -467,7 +470,7 @@ pub(crate) fn prefix_sum_words<T: Word<B>, const B: usize>(
 /// # Safety
 /// On `x86_64`, caller must verify `is_x86_feature_detected!("avx2")`.
 #[cfg(any(
-    target_arch = "aarch64",
+    all(target_arch = "aarch64", target_feature = "neon"),
     target_arch = "x86_64",
     all(target_arch = "wasm32", target_feature = "simd128")
 ))]
@@ -503,7 +506,7 @@ unsafe fn prefix_sum_u16_le_simd(row: &mut [u8]) {
 /// # Safety
 /// On `x86_64`, caller must verify `is_x86_feature_detected!("avx2")`.
 #[cfg(any(
-    target_arch = "aarch64",
+    all(target_arch = "aarch64", target_feature = "neon"),
     target_arch = "x86_64",
     all(target_arch = "wasm32", target_feature = "simd128")
 ))]
@@ -541,7 +544,7 @@ unsafe fn prefix_sum_u32_le_simd(row: &mut [u8]) {
 #[inline]
 pub(crate) fn prefix_sum_stride1(row: &mut [u8], simd: bool) {
     #[cfg(any(
-        target_arch = "aarch64",
+        all(target_arch = "aarch64", target_feature = "neon"),
         target_arch = "x86_64",
         all(target_arch = "wasm32", target_feature = "simd128")
     ))]
@@ -558,7 +561,7 @@ pub(crate) fn prefix_sum_stride1(row: &mut [u8], simd: bool) {
 #[inline]
 pub(crate) fn prefix_sum_stride3(row: &mut [u8], simd: bool) {
     #[cfg(any(
-        target_arch = "aarch64",
+        all(target_arch = "aarch64", target_feature = "neon"),
         target_arch = "x86_64",
         all(target_arch = "wasm32", target_feature = "simd128")
     ))]
@@ -575,7 +578,7 @@ pub(crate) fn prefix_sum_stride3(row: &mut [u8], simd: bool) {
 pub(crate) fn decode_row_p2(row: &mut [u8], spp: usize, bps: usize, bo: ByteOrder, simd: bool) {
     #[cfg_attr(
         not(any(
-            target_arch = "aarch64",
+            all(target_arch = "aarch64", target_feature = "neon"),
             target_arch = "x86_64",
             all(target_arch = "wasm32", target_feature = "simd128")
         )),
@@ -590,7 +593,7 @@ pub(crate) fn decode_row_p2(row: &mut [u8], spp: usize, bps: usize, bo: ByteOrde
         },
         2 => {
             #[cfg(any(
-                target_arch = "aarch64",
+                all(target_arch = "aarch64", target_feature = "neon"),
                 target_arch = "x86_64",
                 all(target_arch = "wasm32", target_feature = "simd128")
             ))]
@@ -603,7 +606,7 @@ pub(crate) fn decode_row_p2(row: &mut [u8], spp: usize, bps: usize, bo: ByteOrde
         }
         4 => {
             #[cfg(any(
-                target_arch = "aarch64",
+                all(target_arch = "aarch64", target_feature = "neon"),
                 target_arch = "x86_64",
                 all(target_arch = "wasm32", target_feature = "simd128")
             ))]
@@ -626,7 +629,10 @@ pub(crate) fn decode_row_p2(row: &mut [u8], spp: usize, bps: usize, bo: ByteOrde
 #[inline(always)]
 fn diff_stride1_dispatch<T: Word<B>, const B: usize>(row: &mut [u8], simd: bool) {
     const { assert!(B == 1 || B == 2 || B == 4 || B == 8) };
-    #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+    #[cfg(any(
+        all(target_arch = "aarch64", target_feature = "neon"),
+        target_arch = "x86_64"
+    ))]
     if simd {
         // SAFETY: `simd` is true only when AVX2 (x86_64) / NEON (aarch64) is available.
         unsafe { diff_stride1_simd::<B>(row) };
@@ -642,7 +648,7 @@ pub(crate) fn encode_row_p2(row: &mut [u8], spp: usize, bps: usize, bo: ByteOrde
     match (bps, spp) {
         (1, 1) => diff_stride1_dispatch::<u8, 1>(row, simd),
         (1, 3) => {
-            #[cfg(target_arch = "aarch64")]
+            #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
             if simd {
                 // SAFETY: NEON is mandatory on `aarch64`.
                 unsafe { diff_u8_stride3_neon(row) };
@@ -677,7 +683,7 @@ pub(crate) fn encode_row_p2(row: &mut [u8], spp: usize, bps: usize, bo: ByteOrde
 /// # Safety
 /// On `x86_64`, caller must verify AVX2. `p0..p3` must each have `>= dst.len()` bytes.
 #[cfg(any(
-    target_arch = "aarch64",
+    all(target_arch = "aarch64", target_feature = "neon"),
     target_arch = "x86_64",
     all(target_arch = "wasm32", target_feature = "simd128")
 ))]
@@ -715,7 +721,7 @@ pub(crate) fn unshuffle_row_f32_stride1(planes: [&[u8]; 4], dst: &mut [f32], sim
     #[allow(unused_mut)]
     let mut i = 0usize;
     #[cfg(any(
-        target_arch = "aarch64",
+        all(target_arch = "aarch64", target_feature = "neon"),
         target_arch = "x86_64",
         all(target_arch = "wasm32", target_feature = "simd128")
     ))]
@@ -736,7 +742,10 @@ pub(crate) fn unshuffle_row_f32_stride1(planes: [&[u8]; 4], dst: &mut [f32], sim
 /// # Safety
 /// On `x86_64`, caller must verify AVX2. `p0..p3` must each have `>= dst0.len() * 3` bytes and
 /// `dst1`/`dst2` must be at least `dst0.len()` long.
-#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+#[cfg(any(
+    all(target_arch = "aarch64", target_feature = "neon"),
+    target_arch = "x86_64"
+))]
 #[cfg_attr(target_arch = "x86_64", target_feature(enable = "avx2"))]
 #[cfg_attr(not(target_arch = "x86_64"), inline(always))]
 unsafe fn unshuffle_f32_stride3_simd(planes: [&[u8]; 4], dst: [&mut [f32]; 3]) -> usize {
@@ -778,7 +787,10 @@ pub(crate) fn unshuffle_row_f32_stride3(planes: [&[u8]; 4], dst: [&mut [f32]; 3]
     assert!(p0.len() >= w * 3 && p1.len() >= w * 3 && p2.len() >= w * 3 && p3.len() >= w * 3);
     #[allow(unused_mut)]
     let mut x = 0usize;
-    #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+    #[cfg(any(
+        all(target_arch = "aarch64", target_feature = "neon"),
+        target_arch = "x86_64"
+    ))]
     if simd {
         // SAFETY: SIMD availability verified by `simd`; lengths asserted above.
         x = unsafe { unshuffle_f32_stride3_simd([p0, p1, p2, p3], [&mut *d0, &mut *d1, &mut *d2]) };
@@ -852,7 +864,7 @@ unsafe fn shuffle4_msb_first_simd(src: &[u8], out: [*mut u8; 4], n: usize) -> us
 ///
 /// # Safety
 /// `src.len() >= n * 4` and each `out[k]` points to `>= n` writable bytes.
-#[cfg(target_arch = "aarch64")]
+#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
 unsafe fn shuffle4_msb_first_simd(src: &[u8], out: [*mut u8; 4], n: usize) -> usize {
     use core::arch::aarch64::*;
     let sp = src.as_ptr();
@@ -885,7 +897,10 @@ pub(crate) fn shuffle4_msb_first(src: &[u8], out: [&mut [u8]; 4], simd: bool) {
         .min(o3.len());
     #[allow(unused_mut)]
     let mut i = 0usize;
-    #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+    #[cfg(any(
+        all(target_arch = "aarch64", target_feature = "neon"),
+        target_arch = "x86_64"
+    ))]
     if simd {
         // SAFETY: SIMD availability verified by `simd`; `n` bounds the source and every plane.
         i = unsafe {
@@ -908,5 +923,22 @@ pub(crate) fn shuffle4_msb_first(src: &[u8], out: [&mut [u8]; 4], simd: bool) {
         o2[i] = src[i * 4 + 1];
         o3[i] = src[i * 4];
         i += 1;
+    }
+}
+
+#[cfg(test)]
+mod neon_gate_tests {
+    /// AArch64 targets without the `neon` feature (e.g. `aarch64-unknown-none-softfloat`)
+    /// must never dispatch to NEON kernels.
+    #[cfg(all(target_arch = "aarch64", not(target_feature = "neon")))]
+    #[test]
+    fn no_neon_feature_means_scalar_dispatch() {
+        assert!(!super::simd_available());
+    }
+
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    #[test]
+    fn neon_feature_enables_simd_dispatch() {
+        assert_eq!(super::simd_available(), !cfg!(tiff_predictor_force_scalar));
     }
 }
