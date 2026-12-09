@@ -353,3 +353,262 @@ fn hostile_truncated_buffers_never_panic() {
         }
     }
 }
+
+// ---------------------------------------------------------------------------
+// Issue #1: fallible / caller-supplied scratch, misaligned subslices, vector tails.
+// ---------------------------------------------------------------------------
+
+const SHAPES: &[(usize, usize)] = &[
+    (1, 1),
+    (7, 2),
+    (8, 2),
+    (9, 1),
+    (15, 2),
+    (16, 2),
+    (17, 3),
+    (31, 1),
+    (32, 2),
+    (33, 2),
+    (47, 1),
+    (48, 2),
+    (49, 2),
+];
+
+#[test]
+fn scratch_len_matches_row_bytes_and_reports_overflow() {
+    assert_eq!(scratch_len(TileLayout::new(7, 99, 3), 4), Some(7 * 3 * 4));
+    assert_eq!(scratch_len(TileLayout::new(0, 5, 3), 8), Some(0));
+    assert_eq!(scratch_len(TileLayout::new(usize::MAX, 1, 1), 2), None);
+    assert_eq!(scratch_len(TileLayout::new(usize::MAX / 2, 1, 3), 1), None);
+}
+
+#[test]
+fn with_scratch_variants_match_allocating_variants_and_leave_scratch_tail_untouched() {
+    const SENTINEL: u8 = 0xA5;
+    for spp in [1usize, 3, 4] {
+        for &(w, h) in SHAPES {
+            let l = TileLayout::new(w, h, spp);
+            let n = w * h * spp;
+
+            // f32
+            let src = f32_tile(n, (w * 7 + h + spp) as u64);
+            let need = scratch_len(l, 4).unwrap();
+            let mut scratch = vec![SENTINEL; need + 13];
+            let (mut a, mut b) = (vec![0u8; n * 4], vec![0u8; n * 4]);
+            encode_f32(&src, l, &mut a).unwrap();
+            encode_f32_with_scratch(&src, l, &mut b, &mut scratch).unwrap();
+            assert_eq!(a, b, "encode_f32 spp={spp} {w}x{h}");
+            assert!(scratch[need..].iter().all(|&x| x == SENTINEL));
+            let mut dec = vec![0f32; n];
+            decode_f32_with_scratch(&a, l, &mut dec, &mut scratch).unwrap();
+            assert_eq!(bits32(&dec), bits32(&src), "decode_f32 spp={spp} {w}x{h}");
+            assert!(scratch[need..].iter().all(|&x| x == SENTINEL));
+            let mut inplace = src.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<_>>();
+            let mut chunky = vec![0u8; n * 4];
+            // Chunky order for in-place: rebuild from band-planar.
+            for y in 0..h {
+                for x in 0..w {
+                    for s in 0..spp {
+                        let v = src[s * w * h + y * w + x].to_le_bytes();
+                        let o = ((y * w + x) * spp + s) * 4;
+                        chunky[o..o + 4].copy_from_slice(&v);
+                    }
+                }
+            }
+            inplace.copy_from_slice(&chunky);
+            encode_in_place_with_scratch(&mut inplace, l, 4, &mut scratch).unwrap();
+            assert_eq!(inplace, a, "encode_in_place spp={spp} {w}x{h}");
+
+            // f64
+            let src64: Vec<f64> = src.iter().map(|&v| f64::from(v) * 1.5).collect();
+            let need = scratch_len(l, 8).unwrap();
+            let mut scratch = vec![SENTINEL; need + 5];
+            let (mut a, mut b) = (vec![0u8; n * 8], vec![0u8; n * 8]);
+            encode_f64(&src64, l, &mut a).unwrap();
+            encode_f64_with_scratch(&src64, l, &mut b, &mut scratch).unwrap();
+            assert_eq!(a, b);
+            let mut dec = vec![0f64; n];
+            decode_f64_with_scratch(&a, l, &mut dec, &mut scratch).unwrap();
+            let bits64 = |v: &[f64]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+            assert_eq!(bits64(&dec), bits64(&src64));
+            assert!(scratch[need..].iter().all(|&x| x == SENTINEL));
+
+            // f16 (bits and widened)
+            let src16: Vec<u16> = src.iter().map(|&v| f32_to_f16_bits(v)).collect();
+            let need = scratch_len(l, 2).unwrap();
+            let mut scratch = vec![SENTINEL; need + 3];
+            let (mut a, mut b, mut c) = (vec![0u8; n * 2], vec![0u8; n * 2], vec![0u8; n * 2]);
+            encode_f16_bits(&src16, l, &mut a).unwrap();
+            encode_f16_bits_with_scratch(&src16, l, &mut b, &mut scratch).unwrap();
+            encode_f16_with_scratch(&src, l, &mut c, &mut scratch).unwrap();
+            assert_eq!(a, b);
+            assert_eq!(a, c);
+            let mut dec = vec![0u16; n];
+            decode_f16_bits_with_scratch(&a, l, &mut dec, &mut scratch).unwrap();
+            assert_eq!(dec, src16);
+            let mut wide = vec![0f32; n];
+            decode_f16_with_scratch(&a, l, &mut wide, &mut scratch).unwrap();
+            let want: Vec<f32> = src16.iter().map(|&b| f16_to_f32(b)).collect();
+            assert_eq!(bits32(&wide), bits32(&want));
+            assert!(scratch[need..].iter().all(|&x| x == SENTINEL));
+        }
+    }
+}
+
+#[test]
+fn short_scratch_is_rejected_before_any_output_is_written() {
+    let l = TileLayout::new(9, 2, 3);
+    let n = 9 * 2 * 3;
+    let row = scratch_len(l, 4).unwrap();
+    let short = Err(Error::SizeMismatch {
+        expected: row,
+        got: row - 1,
+    });
+    let src = f32_tile(n, 3);
+    let mut enc = vec![0u8; n * 4];
+    encode_f32(&src, l, &mut enc).unwrap();
+
+    let mut scratch = vec![0u8; row - 1];
+    let mut dst = vec![0x55u8; n * 4];
+    assert_eq!(
+        encode_f32_with_scratch(&src, l, &mut dst, &mut scratch),
+        short
+    );
+    assert!(
+        dst.iter().all(|&b| b == 0x55),
+        "dst written before scratch check"
+    );
+
+    let mut out = vec![7.0f32; n];
+    assert_eq!(
+        decode_f32_with_scratch(&enc, l, &mut out, &mut scratch),
+        short
+    );
+    assert!(out.iter().all(|&v| v == 7.0));
+
+    let mut buf = enc.clone();
+    assert_eq!(
+        encode_in_place_with_scratch(&mut buf, l, 4, &mut scratch),
+        short
+    );
+    assert_eq!(buf, enc);
+
+    assert!(decode_f64_with_scratch(&[0; 432], l, &mut [0.0; 54], &mut [0; 215]).is_err());
+    assert!(decode_f16_with_scratch(&[0; 108], l, &mut [0.0; 54], &mut [0; 53]).is_err());
+    assert!(decode_f16_bits_with_scratch(&[0; 108], l, &mut [0; 54], &mut [0; 53]).is_err());
+    assert!(encode_f16_with_scratch(&[0.0; 54], l, &mut [0; 108], &mut [0; 53]).is_err());
+    assert!(encode_f16_bits_with_scratch(&[0; 54], l, &mut [0; 108], &mut []).is_err());
+    assert!(encode_f64_with_scratch(&[0.0; 54], l, &mut [0; 432], &mut []).is_err());
+
+    // Empty tiles need no scratch at all.
+    let empty = TileLayout::new(0, 4, 3);
+    decode_f32_with_scratch(&[], empty, &mut [], &mut []).unwrap();
+    encode_in_place_with_scratch(&mut [], empty, 8, &mut []).unwrap();
+}
+
+#[test]
+fn hostile_layouts_with_tiny_buffers_fail_before_allocating_scratch() {
+    // Rows of ~usize::MAX / 4 bytes would abort the process if scratch were allocated up
+    // front; the buffer-length checks must reject these first. (Sizes scale with the pointer
+    // width so the test also runs on 32-bit targets.)
+    for l in [
+        TileLayout::new(usize::MAX / 16, 1, 1),
+        TileLayout::new(1 << 20, 1 << 20, 3),
+        TileLayout::new(1, usize::MAX / 16, 1),
+    ] {
+        assert!(matches!(
+            decode_f32(&[0; 64], l, &mut [0.0; 16]),
+            Err(Error::SizeMismatch { .. })
+        ));
+        assert!(decode_f64(&[0; 64], l, &mut [0.0; 8]).is_err());
+        assert!(decode_f16(&[0; 64], l, &mut [0.0; 32]).is_err());
+        assert!(decode_f16_bits(&[0; 64], l, &mut [0; 32]).is_err());
+        assert!(encode_f32(&[0.0; 16], l, &mut [0; 64]).is_err());
+        assert!(encode_f64(&[0.0; 8], l, &mut [0; 64]).is_err());
+        assert!(encode_f16(&[0.0; 32], l, &mut [0; 64]).is_err());
+        assert!(encode_in_place(&mut [0; 64], l, 4).is_err());
+    }
+}
+
+#[test]
+fn allocation_failed_error_displays_requested_size() {
+    let e = Error::AllocationFailed { bytes: 1234 };
+    assert_eq!(
+        e.to_string(),
+        "failed to allocate 1234 bytes of scratch space"
+    );
+}
+
+/// Encoded bytes and decoded values must not depend on where the byte buffer starts
+/// (NEON/AVX2/wasm loads are unaligned; this catches any hidden alignment assumption), and
+/// bytes around the active region must be untouched.
+#[test]
+fn misaligned_byte_buffers_encode_and_decode_identically_with_untouched_margins() {
+    const PAD: u8 = 0xC7;
+    for spp in [1usize, 3, 4] {
+        for &(w, h) in SHAPES {
+            let l = TileLayout::new(w, h, spp);
+            let n = w * h * spp;
+            let src = f32_tile(n, (w + 3 * h + 11 * spp) as u64);
+            let le: Vec<[u8; 4]> = src.iter().map(|v| v.to_le_bytes()).collect();
+            let want = ref_encode(&le, l);
+            let len = n * 4;
+            for off in 0..32usize {
+                let mut backing = vec![PAD; off + len + 17];
+                let region = &mut backing[off..off + len];
+                encode_f32(&src, l, region).unwrap();
+                assert_eq!(region, &want[..], "encode spp={spp} {w}x{h} off={off}");
+                assert!(backing[..off].iter().all(|&b| b == PAD));
+                assert!(backing[off + len..].iter().all(|&b| b == PAD));
+
+                let mut dec = vec![0f32; n];
+                decode_f32(&backing[off..off + len], l, &mut dec).unwrap();
+                assert_eq!(
+                    bits32(&dec),
+                    bits32(&src),
+                    "decode spp={spp} {w}x{h} off={off}"
+                );
+
+                let mut dec2 = vec![0f32; n];
+                decode_f32_in_place(&mut backing[off..off + len], l, &mut dec2).unwrap();
+                assert_eq!(
+                    bits32(&dec2),
+                    bits32(&src),
+                    "in-place spp={spp} {w}x{h} off={off}"
+                );
+                assert!(backing[..off].iter().all(|&b| b == PAD));
+                assert!(backing[off + len..].iter().all(|&b| b == PAD));
+            }
+        }
+    }
+}
+
+#[test]
+fn misaligned_typed_destinations_and_oversized_buffers_leave_tails_untouched() {
+    for spp in [1usize, 3] {
+        for &(w, h) in SHAPES {
+            let l = TileLayout::new(w, h, spp);
+            let n = w * h * spp;
+            let src = f32_tile(n, (w * h + spp) as u64);
+            let mut enc = vec![0u8; n * 4 + 9];
+            enc[n * 4..].fill(0xEE);
+            encode_f32(&src, l, &mut enc).unwrap();
+            assert!(
+                enc[n * 4..].iter().all(|&b| b == 0xEE),
+                "encode wrote past tile"
+            );
+            for off in 0..8usize {
+                // dst starting at an odd element offset (not 16/32-byte aligned).
+                let mut backing = vec![f32::from_bits(0xDEAD_BEEF); off + n + 5];
+                decode_f32(&enc, l, &mut backing[off..]).unwrap();
+                assert_eq!(bits32(&backing[off..off + n]), bits32(&src));
+                assert!(backing[..off].iter().all(|v| v.to_bits() == 0xDEAD_BEEF));
+                assert!(
+                    backing[off + n..]
+                        .iter()
+                        .all(|v| v.to_bits() == 0xDEAD_BEEF)
+                );
+            }
+        }
+    }
+}

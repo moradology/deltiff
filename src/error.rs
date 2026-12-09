@@ -16,6 +16,12 @@ pub enum Error {
     InvalidSamplesPerPixel,
     /// The sample width is not supported by the requested operation.
     UnsupportedSampleWidth(usize),
+    /// Scratch space could not be allocated. Only the allocating Predictor 3 entry points
+    /// return this; the `*_with_scratch` and `*_in_place` decode variants never allocate.
+    AllocationFailed {
+        /// Number of bytes requested.
+        bytes: usize,
+    },
 }
 
 impl fmt::Display for Error {
@@ -27,6 +33,9 @@ impl fmt::Display for Error {
             Error::InvalidSamplesPerPixel => f.write_str("samples_per_pixel must be >= 1"),
             Error::UnsupportedSampleWidth(b) => {
                 write!(f, "unsupported sample width: {b} bytes")
+            }
+            Error::AllocationFailed { bytes } => {
+                write!(f, "failed to allocate {bytes} bytes of scratch space")
             }
         }
     }

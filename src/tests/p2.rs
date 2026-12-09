@@ -203,7 +203,7 @@ fn hostile_short_and_overflowing_layouts_return_err_without_panicking() {
         TileLayout::new(usize::MAX, 2, 1),
         TileLayout::new(usize::MAX / 2, 1, 3),
         TileLayout::new(usize::MAX / 4 + 1, 1, 1),
-        TileLayout::new(1 << 40, 1 << 40, 4),
+        TileLayout::new(usize::MAX / 3, usize::MAX / 3, 4),
     ] {
         assert_eq!(
             decode_in_place(&mut buf, l, 4, ByteOrder::Little),
@@ -223,4 +223,62 @@ fn layout_helpers_report_sizes_and_overflow() {
     assert_eq!(l.byte_len(4), Some(96));
     assert_eq!(TileLayout::new(usize::MAX, 2, 1).sample_count(), None);
     assert_eq!(TileLayout::new(usize::MAX, 1, 1).byte_len(2), None);
+}
+
+/// Issue #1: P2 on byte subslices starting at offsets 0..32 must match the reference (the NEON
+/// and AVX2 paths reinterpret byte offsets as typed lanes) and leave surrounding bytes alone.
+#[test]
+fn misaligned_subslices_match_reference_and_leave_margins_untouched() {
+    const PAD: u8 = 0x3B;
+    for bps in [1usize, 2, 4, 8] {
+        for spp in [1usize, 3, 4] {
+            for w in [1usize, 7, 8, 9, 15, 16, 17, 31, 32, 33, 47, 48, 49] {
+                for bo in ORDERS {
+                    let l = TileLayout::new(w, 2, spp);
+                    let len = w * 2 * spp * bps;
+                    let orig = bytes(len, (w * 97 + spp * 13 + bps) as u64);
+                    let want = ref_encode(&orig, l, bps, bo);
+                    for off in 0..32usize {
+                        let mut backing = vec![PAD; off + len + 11];
+                        backing[off..off + len].copy_from_slice(&orig);
+                        encode_in_place(&mut backing[off..off + len + 11], l, bps, bo).unwrap();
+                        assert_eq!(
+                            &backing[off..off + len],
+                            &want[..],
+                            "encode bps={bps} spp={spp} w={w} {bo:?} off={off}"
+                        );
+                        decode_in_place(&mut backing[off..off + len], l, bps, bo).unwrap();
+                        assert_eq!(
+                            &backing[off..off + len],
+                            &orig[..],
+                            "decode bps={bps} spp={spp} w={w} {bo:?} off={off}"
+                        );
+                        assert!(backing[..off].iter().all(|&b| b == PAD));
+                        assert!(backing[off + len..].iter().all(|&b| b == PAD));
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Issue #1: absurd layouts paired with tiny buffers must be rejected, never processed.
+#[test]
+fn extreme_dimensions_with_tiny_buffers_are_rejected() {
+    let mut buf = [0u8; 64];
+    for l in [
+        TileLayout::new(usize::MAX / 16, 1, 1),
+        TileLayout::new(1, usize::MAX / 16, 1),
+        TileLayout::new(usize::MAX, 1, 1),
+        TileLayout::new(usize::MAX / 3, 2, 2),
+    ] {
+        for bps in [1usize, 2, 4, 8] {
+            assert!(matches!(
+                decode_in_place(&mut buf, l, bps, ByteOrder::Little),
+                Err(Error::SizeMismatch { .. })
+            ));
+            assert!(encode_in_place(&mut buf, l, bps, ByteOrder::Big).is_err());
+        }
+    }
+    assert_eq!(buf, [0u8; 64]);
 }

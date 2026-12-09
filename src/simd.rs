@@ -200,13 +200,13 @@ pub(crate) mod decode {
     ) {
         unsafe {
             let zero = vdupq_n_u32(0);
-            let mut v = vld1q_u32(src_ptr as *const u32);
+            // Byte load + reinterpret: no alignment assumption on the `u8` pointer.
+            let mut v = vreinterpretq_u32_u8(vld1q_u8(src_ptr));
             v = vaddq_u32(v, vextq_u32::<3>(zero, v));
             v = vaddq_u32(v, vextq_u32::<2>(zero, v));
             v = vaddq_u32(v, *carry);
             *carry = vdupq_laneq_u32::<3>(v);
-            let fv = vreinterpretq_f32_u32(v);
-            vst1q_f32(dst_ptr as *mut f32, fv);
+            vst1q_u8(dst_ptr, vreinterpretq_u8_u32(v));
         }
     }
 
@@ -225,13 +225,14 @@ pub(crate) mod decode {
     ) {
         unsafe {
             let zero = vdupq_n_u16(0);
-            let mut v = vld1q_u16(src_ptr as *const u16);
+            // Byte load + reinterpret: no alignment assumption on the `u8` pointer.
+            let mut v = vreinterpretq_u16_u8(vld1q_u8(src_ptr));
             v = vaddq_u16(v, vextq_u16::<7>(zero, v));
             v = vaddq_u16(v, vextq_u16::<6>(zero, v));
             v = vaddq_u16(v, vextq_u16::<4>(zero, v));
             v = vaddq_u16(v, *carry);
             *carry = vdupq_laneq_u16::<7>(v);
-            vst1q_u16(dst_ptr as *mut u16, v);
+            vst1q_u8(dst_ptr, vreinterpretq_u8_u16(v));
         }
     }
 

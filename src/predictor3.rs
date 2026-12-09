@@ -24,6 +24,14 @@
 //!
 //! The `decode_*` functions take `&[u8]` and copy one scanline at a time into scratch space;
 //! the `decode_*_in_place` variants consume (overwrite) the input buffer and avoid that copy.
+//!
+//! # Scratch memory
+//!
+//! Copying decode and every encode need one scanline of scratch ([`scratch_len`] bytes). The
+//! plain functions allocate it fallibly and report [`Error::AllocationFailed`] instead of
+//! aborting; memory-constrained callers can supply (and reuse) their own buffer through the
+//! `*_with_scratch` variants, which never allocate. Buffers are validated before any
+//! allocation, so a hostile layout with a tiny input cannot trigger a large allocation.
 
 use crate::rows::{
     diff_bytes_from, prefix_sum_scalar, prefix_sum_stride1, prefix_sum_stride3, shuffle4_msb_first,
@@ -35,10 +43,47 @@ use crate::{Error, Result, TileLayout, f16_to_f32, f32_to_f16_bits, layout::Dims
 // Decode
 // ---------------------------------------------------------------------------
 
+/// Number of scratch bytes the copying decoders and the encoders need for `layout` with
+/// `bytes_per_sample`-wide samples: one scanline, `width * samples_per_pixel *
+/// bytes_per_sample`. Returns `None` if that size overflows `usize`.
+///
+/// # Examples
+/// ```
+/// use tiff_predictor::{predictor3, TileLayout};
+///
+/// assert_eq!(predictor3::scratch_len(TileLayout::new(256, 256, 3), 4), Some(256 * 3 * 4));
+/// assert_eq!(predictor3::scratch_len(TileLayout::new(usize::MAX, 1, 2), 4), None);
+/// ```
+#[must_use]
+pub fn scratch_len(layout: TileLayout, bytes_per_sample: usize) -> Option<usize> {
+    layout
+        .width
+        .checked_mul(layout.samples_per_pixel)?
+        .checked_mul(bytes_per_sample)
+}
+
+/// Fallibly allocate `len` zeroed scratch bytes.
+fn alloc_scratch(len: usize) -> Result<Vec<u8>> {
+    let mut v = Vec::new();
+    v.try_reserve_exact(len)
+        .map_err(|_| Error::AllocationFailed { bytes: len })?;
+    v.resize(len, 0);
+    Ok(v)
+}
+
+/// Validate a caller-supplied scratch buffer and narrow it to exactly one scanline.
+fn take_scratch<'a>(scratch: &'a mut [u8], d: &Dims) -> Result<&'a mut [u8]> {
+    TileLayout::check_len(d.row_bytes, scratch.len())?;
+    Ok(&mut scratch[..d.row_bytes])
+}
+
 /// Source of mutable scanlines: either the caller's buffer, or per-row scratch copies.
 enum Rows<'a> {
     InPlace(&'a mut [u8]),
-    Copy { src: &'a [u8], scratch: Vec<u8> },
+    Copy {
+        src: &'a [u8],
+        scratch: &'a mut [u8],
+    },
 }
 
 impl<'a> Rows<'a> {
@@ -46,11 +91,9 @@ impl<'a> Rows<'a> {
         Rows::InPlace(buf)
     }
 
-    fn copying(src: &'a [u8], row_bytes: usize) -> Self {
-        Rows::Copy {
-            src,
-            scratch: vec![0u8; row_bytes],
-        }
+    /// `scratch` must be exactly `row_bytes` long.
+    fn copying(src: &'a [u8], scratch: &'a mut [u8]) -> Self {
+        Rows::Copy { src, scratch }
     }
 
     fn row(&mut self, y: usize, row_bytes: usize) -> &mut [u8] {
@@ -151,23 +194,62 @@ fn decode_f32_core(mut rows: Rows<'_>, d: &Dims, dst: &mut [f32]) {
 ///
 /// `src` must hold at least `width * height * samples_per_pixel * 4` bytes and `dst` at least
 /// `width * height * samples_per_pixel` elements. NaN payloads and signed zeros are preserved
-/// bit-exactly.
+/// bit-exactly. One scanline of scratch is allocated fallibly; see [`decode_f32_with_scratch`]
+/// to supply it yourself.
 ///
 /// # Errors
 /// [`Error::SizeMismatch`] if `src` or `dst` is too small (or the layout overflows);
-/// [`Error::InvalidSamplesPerPixel`] if `samples_per_pixel == 0`.
+/// [`Error::InvalidSamplesPerPixel`] if `samples_per_pixel == 0`;
+/// [`Error::AllocationFailed`] if the scanline scratch cannot be allocated.
 pub fn decode_f32(src: &[u8], layout: TileLayout, dst: &mut [f32]) -> Result<()> {
     let Some(d) = prepare_decode::<4, f32>(src.len(), layout, dst)? else {
         return Ok(());
     };
-    decode_f32_core(Rows::copying(src, d.row_bytes), &d, dst);
+    let mut scratch = alloc_scratch(d.row_bytes)?;
+    decode_f32_core(Rows::copying(src, &mut scratch), &d, dst);
     Ok(())
 }
 
-/// Like [`decode_f32`], but decodes in place: the contents of `buf` are destroyed.
+/// Like [`decode_f32`], but uses the caller's `scratch` (at least [`scratch_len`]`(layout, 4)`
+/// bytes) and never allocates. Bytes of `scratch` past the first scanline are left untouched.
 ///
 /// # Errors
-/// Same as [`decode_f32`].
+/// Same as [`decode_f32`], except that a too-short `scratch` is reported as
+/// [`Error::SizeMismatch`] instead of allocating.
+///
+/// # Examples
+/// ```
+/// use tiff_predictor::{predictor3, TileLayout};
+///
+/// let layout = TileLayout::new(4, 2, 1);
+/// let pixels = [1.5f32, -2.0, 0.0, 8.25, 3.0, 3.0, -0.0, 1e-3];
+/// let mut scratch = vec![0u8; predictor3::scratch_len(layout, 4).unwrap()];
+/// let mut tile = [0u8; 32];
+/// predictor3::encode_f32_with_scratch(&pixels, layout, &mut tile, &mut scratch)?;
+/// let mut out = [0f32; 8];
+/// predictor3::decode_f32_with_scratch(&tile, layout, &mut out, &mut scratch)?;
+/// assert_eq!(out, pixels);
+/// # Ok::<(), tiff_predictor::Error>(())
+/// ```
+pub fn decode_f32_with_scratch(
+    src: &[u8],
+    layout: TileLayout,
+    dst: &mut [f32],
+    scratch: &mut [u8],
+) -> Result<()> {
+    let Some(d) = prepare_decode::<4, f32>(src.len(), layout, dst)? else {
+        return Ok(());
+    };
+    let scratch = take_scratch(scratch, &d)?;
+    decode_f32_core(Rows::copying(src, scratch), &d, dst);
+    Ok(())
+}
+
+/// Like [`decode_f32`], but decodes in place: the contents of `buf` are destroyed. Never
+/// allocates.
+///
+/// # Errors
+/// Same as [`decode_f32`] (other than [`Error::AllocationFailed`]).
 pub fn decode_f32_in_place(buf: &mut [u8], layout: TileLayout, dst: &mut [f32]) -> Result<()> {
     let Some(d) = prepare_decode::<4, f32>(buf.len(), layout, dst)? else {
         return Ok(());
@@ -176,28 +258,76 @@ pub fn decode_f32_in_place(buf: &mut [u8], layout: TileLayout, dst: &mut [f32]) 
     Ok(())
 }
 
+/// Shared body of the scalar-converting copying decoders.
+fn decode_copying<const B: usize, T: Copy>(
+    src: &[u8],
+    layout: TileLayout,
+    dst: &mut [T],
+    scratch: Option<&mut [u8]>,
+    conv: impl Fn([u8; B]) -> T,
+) -> Result<()> {
+    let Some(d) = prepare_decode::<B, T>(src.len(), layout, dst)? else {
+        return Ok(());
+    };
+    let mut owned;
+    let scratch = match scratch {
+        Some(s) => take_scratch(s, &d)?,
+        None => {
+            owned = alloc_scratch(d.row_bytes)?;
+            &mut owned[..]
+        }
+    };
+    decode_generic::<B, T>(Rows::copying(src, scratch), &d, dst, conv);
+    Ok(())
+}
+
+/// Shared body of the scalar-converting in-place decoders.
+fn decode_in_place_generic<const B: usize, T: Copy>(
+    buf: &mut [u8],
+    layout: TileLayout,
+    dst: &mut [T],
+    conv: impl Fn([u8; B]) -> T,
+) -> Result<()> {
+    let Some(d) = prepare_decode::<B, T>(buf.len(), layout, dst)? else {
+        return Ok(());
+    };
+    decode_generic::<B, T>(Rows::in_place(buf), &d, dst, conv);
+    Ok(())
+}
+
+fn f16_widen(b: [u8; 2]) -> f32 {
+    f16_to_f32(u16::from_le_bytes(b))
+}
+
 /// Decode a Predictor-3 `f64` tile into band-planar `dst`. See [`decode_f32`].
 ///
 /// # Errors
 /// Same as [`decode_f32`].
 pub fn decode_f64(src: &[u8], layout: TileLayout, dst: &mut [f64]) -> Result<()> {
-    let Some(d) = prepare_decode::<8, f64>(src.len(), layout, dst)? else {
-        return Ok(());
-    };
-    decode_generic::<8, f64>(Rows::copying(src, d.row_bytes), &d, dst, f64::from_le_bytes);
-    Ok(())
+    decode_copying::<8, f64>(src, layout, dst, None, f64::from_le_bytes)
 }
 
-/// Like [`decode_f64`], but decodes in place: the contents of `buf` are destroyed.
+/// Like [`decode_f64`], with caller-supplied scratch (at least [`scratch_len`]`(layout, 8)`
+/// bytes). Never allocates.
 ///
 /// # Errors
-/// Same as [`decode_f32`].
+/// Same as [`decode_f32_with_scratch`].
+pub fn decode_f64_with_scratch(
+    src: &[u8],
+    layout: TileLayout,
+    dst: &mut [f64],
+    scratch: &mut [u8],
+) -> Result<()> {
+    decode_copying::<8, f64>(src, layout, dst, Some(scratch), f64::from_le_bytes)
+}
+
+/// Like [`decode_f64`], but decodes in place: the contents of `buf` are destroyed. Never
+/// allocates.
+///
+/// # Errors
+/// Same as [`decode_f32_in_place`].
 pub fn decode_f64_in_place(buf: &mut [u8], layout: TileLayout, dst: &mut [f64]) -> Result<()> {
-    let Some(d) = prepare_decode::<8, f64>(buf.len(), layout, dst)? else {
-        return Ok(());
-    };
-    decode_generic::<8, f64>(Rows::in_place(buf), &d, dst, f64::from_le_bytes);
-    Ok(())
+    decode_in_place_generic::<8, f64>(buf, layout, dst, f64::from_le_bytes)
 }
 
 /// Decode a Predictor-3 IEEE binary16 tile into raw `u16` bit patterns (band-planar).
@@ -206,23 +336,30 @@ pub fn decode_f64_in_place(buf: &mut [u8], layout: TileLayout, dst: &mut [f64]) 
 /// # Errors
 /// Same as [`decode_f32`], with 2-byte samples.
 pub fn decode_f16_bits(src: &[u8], layout: TileLayout, dst: &mut [u16]) -> Result<()> {
-    let Some(d) = prepare_decode::<2, u16>(src.len(), layout, dst)? else {
-        return Ok(());
-    };
-    decode_generic::<2, u16>(Rows::copying(src, d.row_bytes), &d, dst, u16::from_le_bytes);
-    Ok(())
+    decode_copying::<2, u16>(src, layout, dst, None, u16::from_le_bytes)
 }
 
-/// Like [`decode_f16_bits`], but decodes in place: the contents of `buf` are destroyed.
+/// Like [`decode_f16_bits`], with caller-supplied scratch (at least
+/// [`scratch_len`]`(layout, 2)` bytes). Never allocates.
 ///
 /// # Errors
-/// Same as [`decode_f16_bits`].
+/// Same as [`decode_f32_with_scratch`], with 2-byte samples.
+pub fn decode_f16_bits_with_scratch(
+    src: &[u8],
+    layout: TileLayout,
+    dst: &mut [u16],
+    scratch: &mut [u8],
+) -> Result<()> {
+    decode_copying::<2, u16>(src, layout, dst, Some(scratch), u16::from_le_bytes)
+}
+
+/// Like [`decode_f16_bits`], but decodes in place: the contents of `buf` are destroyed. Never
+/// allocates.
+///
+/// # Errors
+/// Same as [`decode_f32_in_place`], with 2-byte samples.
 pub fn decode_f16_bits_in_place(buf: &mut [u8], layout: TileLayout, dst: &mut [u16]) -> Result<()> {
-    let Some(d) = prepare_decode::<2, u16>(buf.len(), layout, dst)? else {
-        return Ok(());
-    };
-    decode_generic::<2, u16>(Rows::in_place(buf), &d, dst, u16::from_le_bytes);
-    Ok(())
+    decode_in_place_generic::<2, u16>(buf, layout, dst, u16::from_le_bytes)
 }
 
 /// Decode a Predictor-3 IEEE binary16 tile, widening each sample to `f32` (band-planar).
@@ -230,25 +367,30 @@ pub fn decode_f16_bits_in_place(buf: &mut [u8], layout: TileLayout, dst: &mut [u
 /// # Errors
 /// Same as [`decode_f16_bits`].
 pub fn decode_f16(src: &[u8], layout: TileLayout, dst: &mut [f32]) -> Result<()> {
-    let Some(d) = prepare_decode::<2, f32>(src.len(), layout, dst)? else {
-        return Ok(());
-    };
-    let conv = |b: [u8; 2]| f16_to_f32(u16::from_le_bytes(b));
-    decode_generic::<2, f32>(Rows::copying(src, d.row_bytes), &d, dst, conv);
-    Ok(())
+    decode_copying::<2, f32>(src, layout, dst, None, f16_widen)
 }
 
-/// Like [`decode_f16`], but decodes in place: the contents of `buf` are destroyed.
+/// Like [`decode_f16`], with caller-supplied scratch (at least [`scratch_len`]`(layout, 2)`
+/// bytes). Never allocates.
 ///
 /// # Errors
-/// Same as [`decode_f16_bits`].
+/// Same as [`decode_f16_bits_with_scratch`].
+pub fn decode_f16_with_scratch(
+    src: &[u8],
+    layout: TileLayout,
+    dst: &mut [f32],
+    scratch: &mut [u8],
+) -> Result<()> {
+    decode_copying::<2, f32>(src, layout, dst, Some(scratch), f16_widen)
+}
+
+/// Like [`decode_f16`], but decodes in place: the contents of `buf` are destroyed. Never
+/// allocates.
+///
+/// # Errors
+/// Same as [`decode_f16_bits_in_place`].
 pub fn decode_f16_in_place(buf: &mut [u8], layout: TileLayout, dst: &mut [f32]) -> Result<()> {
-    let Some(d) = prepare_decode::<2, f32>(buf.len(), layout, dst)? else {
-        return Ok(());
-    };
-    let conv = |b: [u8; 2]| f16_to_f32(u16::from_le_bytes(b));
-    decode_generic::<2, f32>(Rows::in_place(buf), &d, dst, conv);
-    Ok(())
+    decode_in_place_generic::<2, f32>(buf, layout, dst, f16_widen)
 }
 
 // ---------------------------------------------------------------------------
@@ -274,24 +416,41 @@ fn encode_row<const B: usize>(row: &mut [u8], scratch: &mut [u8], spp: usize, si
     diff_bytes_from(scratch, row, spp);
 }
 
-fn encode_in_place_impl<const B: usize>(buf: &mut [u8], layout: TileLayout) -> Result<()> {
+/// Resolve the encode scratch: validate a caller-supplied buffer or allocate one fallibly.
+fn with_scratch<R>(
+    d: &Dims,
+    scratch: Option<&mut [u8]>,
+    f: impl FnOnce(&mut [u8]) -> R,
+) -> Result<R> {
+    match scratch {
+        Some(s) => Ok(f(take_scratch(s, d)?)),
+        None => Ok(f(&mut alloc_scratch(d.row_bytes)?)),
+    }
+}
+
+fn encode_in_place_impl<const B: usize>(
+    buf: &mut [u8],
+    layout: TileLayout,
+    scratch: Option<&mut [u8]>,
+) -> Result<()> {
     let d = layout.dims(B)?;
     TileLayout::check_len(d.total_bytes, buf.len())?;
     if d.total_bytes == 0 {
         return Ok(());
     }
     let simd = simd_available();
-    let mut scratch = vec![0u8; d.row_bytes];
-    for row in buf[..d.total_bytes].chunks_exact_mut(d.row_bytes) {
-        encode_row::<B>(row, &mut scratch, d.spp, simd);
-    }
-    Ok(())
+    with_scratch(&d, scratch, |scratch| {
+        for row in buf[..d.total_bytes].chunks_exact_mut(d.row_bytes) {
+            encode_row::<B>(row, scratch, d.spp, simd);
+        }
+    })
 }
 
 fn encode_typed<const B: usize, T: Copy>(
     src: &[T],
     layout: TileLayout,
     dst: &mut [u8],
+    scratch: Option<&mut [u8]>,
     to_le: impl Fn(T) -> [u8; B],
 ) -> Result<()> {
     let d = layout.dims(B)?;
@@ -301,31 +460,51 @@ fn encode_typed<const B: usize, T: Copy>(
         return Ok(());
     }
     let simd = simd_available();
-    let mut scratch = vec![0u8; d.row_bytes];
-    for (y, row) in dst[..d.total_bytes]
-        .chunks_exact_mut(d.row_bytes)
-        .enumerate()
-    {
-        for x in 0..d.width {
-            for b in 0..d.spp {
-                let off = (x * d.spp + b) * B;
-                row[off..off + B].copy_from_slice(&to_le(src[b * d.pixels + y * d.width + x]));
+    with_scratch(&d, scratch, |scratch| {
+        for (y, row) in dst[..d.total_bytes]
+            .chunks_exact_mut(d.row_bytes)
+            .enumerate()
+        {
+            for x in 0..d.width {
+                for b in 0..d.spp {
+                    let off = (x * d.spp + b) * B;
+                    row[off..off + B].copy_from_slice(&to_le(src[b * d.pixels + y * d.width + x]));
+                }
             }
+            encode_row::<B>(row, scratch, d.spp, simd);
         }
-        encode_row::<B>(row, &mut scratch, d.spp, simd);
-    }
-    Ok(())
+    })
+}
+
+fn f16_narrow(v: f32) -> [u8; 2] {
+    f32_to_f16_bits(v).to_le_bytes()
 }
 
 /// Encode a band-planar `f32` tile into Predictor-3 bytes.
 ///
 /// `src` needs at least `width * height * samples_per_pixel` elements; `dst` at least that many
-/// times four bytes. The output is exactly what [`decode_f32`] consumes.
+/// times four bytes. The output is exactly what [`decode_f32`] consumes. One scanline of
+/// scratch is allocated fallibly; see [`encode_f32_with_scratch`] to supply it yourself.
 ///
 /// # Errors
-/// [`Error::SizeMismatch`] / [`Error::InvalidSamplesPerPixel`], as for [`decode_f32`].
+/// [`Error::SizeMismatch`] / [`Error::InvalidSamplesPerPixel`] / [`Error::AllocationFailed`],
+/// as for [`decode_f32`].
 pub fn encode_f32(src: &[f32], layout: TileLayout, dst: &mut [u8]) -> Result<()> {
-    encode_typed::<4, f32>(src, layout, dst, f32::to_le_bytes)
+    encode_typed::<4, f32>(src, layout, dst, None, f32::to_le_bytes)
+}
+
+/// Like [`encode_f32`], with caller-supplied scratch (at least [`scratch_len`]`(layout, 4)`
+/// bytes). Never allocates.
+///
+/// # Errors
+/// Same as [`decode_f32_with_scratch`].
+pub fn encode_f32_with_scratch(
+    src: &[f32],
+    layout: TileLayout,
+    dst: &mut [u8],
+    scratch: &mut [u8],
+) -> Result<()> {
+    encode_typed::<4, f32>(src, layout, dst, Some(scratch), f32::to_le_bytes)
 }
 
 /// Encode a band-planar `f64` tile into Predictor-3 bytes. See [`encode_f32`].
@@ -333,7 +512,21 @@ pub fn encode_f32(src: &[f32], layout: TileLayout, dst: &mut [u8]) -> Result<()>
 /// # Errors
 /// Same as [`encode_f32`].
 pub fn encode_f64(src: &[f64], layout: TileLayout, dst: &mut [u8]) -> Result<()> {
-    encode_typed::<8, f64>(src, layout, dst, f64::to_le_bytes)
+    encode_typed::<8, f64>(src, layout, dst, None, f64::to_le_bytes)
+}
+
+/// Like [`encode_f64`], with caller-supplied scratch (at least [`scratch_len`]`(layout, 8)`
+/// bytes). Never allocates.
+///
+/// # Errors
+/// Same as [`decode_f32_with_scratch`].
+pub fn encode_f64_with_scratch(
+    src: &[f64],
+    layout: TileLayout,
+    dst: &mut [u8],
+    scratch: &mut [u8],
+) -> Result<()> {
+    encode_typed::<8, f64>(src, layout, dst, Some(scratch), f64::to_le_bytes)
 }
 
 /// Encode band-planar IEEE binary16 bit patterns into Predictor-3 bytes. See [`encode_f32`].
@@ -341,7 +534,21 @@ pub fn encode_f64(src: &[f64], layout: TileLayout, dst: &mut [u8]) -> Result<()>
 /// # Errors
 /// Same as [`encode_f32`], with 2-byte samples.
 pub fn encode_f16_bits(src: &[u16], layout: TileLayout, dst: &mut [u8]) -> Result<()> {
-    encode_typed::<2, u16>(src, layout, dst, u16::to_le_bytes)
+    encode_typed::<2, u16>(src, layout, dst, None, u16::to_le_bytes)
+}
+
+/// Like [`encode_f16_bits`], with caller-supplied scratch (at least
+/// [`scratch_len`]`(layout, 2)` bytes). Never allocates.
+///
+/// # Errors
+/// Same as [`decode_f32_with_scratch`], with 2-byte samples.
+pub fn encode_f16_bits_with_scratch(
+    src: &[u16],
+    layout: TileLayout,
+    dst: &mut [u8],
+    scratch: &mut [u8],
+) -> Result<()> {
+    encode_typed::<2, u16>(src, layout, dst, Some(scratch), u16::to_le_bytes)
 }
 
 /// Encode a band-planar `f32` tile as binary16 (round-to-nearest-even via
@@ -350,7 +557,21 @@ pub fn encode_f16_bits(src: &[u16], layout: TileLayout, dst: &mut [u8]) -> Resul
 /// # Errors
 /// Same as [`encode_f16_bits`].
 pub fn encode_f16(src: &[f32], layout: TileLayout, dst: &mut [u8]) -> Result<()> {
-    encode_typed::<2, f32>(src, layout, dst, |v| f32_to_f16_bits(v).to_le_bytes())
+    encode_typed::<2, f32>(src, layout, dst, None, f16_narrow)
+}
+
+/// Like [`encode_f16`], with caller-supplied scratch (at least [`scratch_len`]`(layout, 2)`
+/// bytes). Never allocates.
+///
+/// # Errors
+/// Same as [`encode_f16_bits_with_scratch`].
+pub fn encode_f16_with_scratch(
+    src: &[f32],
+    layout: TileLayout,
+    dst: &mut [u8],
+    scratch: &mut [u8],
+) -> Result<()> {
+    encode_typed::<2, f32>(src, layout, dst, Some(scratch), f16_narrow)
 }
 
 /// Apply Predictor 3 in place to a little-endian, chunky tile of `bytes_per_sample`-wide
@@ -373,10 +594,34 @@ pub fn encode_f16(src: &[f32], layout: TileLayout, dst: &mut [u8]) -> Result<()>
 /// # Ok::<(), tiff_predictor::Error>(())
 /// ```
 pub fn encode_in_place(buf: &mut [u8], layout: TileLayout, bytes_per_sample: usize) -> Result<()> {
+    encode_in_place_dispatch(buf, layout, bytes_per_sample, None)
+}
+
+/// Like [`encode_in_place`], with caller-supplied scratch (at least
+/// [`scratch_len`]`(layout, bytes_per_sample)` bytes). Never allocates.
+///
+/// # Errors
+/// Same as [`encode_in_place`], except that a too-short `scratch` is reported as
+/// [`Error::SizeMismatch`] instead of allocating.
+pub fn encode_in_place_with_scratch(
+    buf: &mut [u8],
+    layout: TileLayout,
+    bytes_per_sample: usize,
+    scratch: &mut [u8],
+) -> Result<()> {
+    encode_in_place_dispatch(buf, layout, bytes_per_sample, Some(scratch))
+}
+
+fn encode_in_place_dispatch(
+    buf: &mut [u8],
+    layout: TileLayout,
+    bytes_per_sample: usize,
+    scratch: Option<&mut [u8]>,
+) -> Result<()> {
     match bytes_per_sample {
-        2 => encode_in_place_impl::<2>(buf, layout),
-        4 => encode_in_place_impl::<4>(buf, layout),
-        8 => encode_in_place_impl::<8>(buf, layout),
+        2 => encode_in_place_impl::<2>(buf, layout, scratch),
+        4 => encode_in_place_impl::<4>(buf, layout, scratch),
+        8 => encode_in_place_impl::<8>(buf, layout, scratch),
         other => Err(Error::UnsupportedSampleWidth(other)),
     }
 }

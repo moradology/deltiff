@@ -196,3 +196,91 @@ fn unshuffle_f32_simd_matches_scalar_across_widths() {
         }
     }
 }
+
+/// Issue #1: vector kernels on subslices starting at every offset in `0..32`, with tails of
+/// every residue, must match the scalar path bit-for-bit (unaligned loads/stores on NEON,
+/// AVX2 and wasm `simd128`).
+#[test]
+fn row_kernels_on_misaligned_subslices_match_scalar() {
+    if !simd_available() {
+        return;
+    }
+    for off in 0..32usize {
+        for len in [15usize, 16, 17, 31, 32, 33, 47, 48, 49, 63, 64, 65, 96, 129] {
+            let backing = bytes(off + len * 24 + 8, (off * 1000 + len) as u64);
+
+            let (mut a, mut b) = (backing.clone(), backing.clone());
+            prefix_sum_stride1(&mut a[off..off + len], true);
+            prefix_sum_scalar(&mut b[off..off + len], 1);
+            assert_eq!(a, b, "prefix1 off={off} len={len}");
+
+            let (mut a, mut b) = (backing.clone(), backing.clone());
+            prefix_sum_stride3(&mut a[off..off + len * 3], true);
+            prefix_sum_scalar(&mut b[off..off + len * 3], 3);
+            assert_eq!(a, b, "prefix3 off={off} len={len}");
+
+            for bps in [1usize, 2, 4, 8] {
+                for spp in [1usize, 3] {
+                    let r = off..off + len * bps * spp;
+                    for bo in [ByteOrder::Little, ByteOrder::Big] {
+                        let (mut a, mut b) = (backing.clone(), backing.clone());
+                        decode_row_p2(&mut a[r.clone()], spp, bps, bo, true);
+                        decode_row_p2(&mut b[r.clone()], spp, bps, bo, false);
+                        assert_eq!(a, b, "p2 decode bps={bps} spp={spp} off={off} len={len}");
+                        let (mut a, mut b) = (backing.clone(), backing.clone());
+                        encode_row_p2(&mut a[r.clone()], spp, bps, bo, true);
+                        encode_row_p2(&mut b[r.clone()], spp, bps, bo, false);
+                        assert_eq!(a, b, "p2 encode bps={bps} spp={spp} off={off} len={len}");
+                    }
+                }
+            }
+
+            let src = &backing[off..off + len * 4];
+            let mut simd = vec![vec![0u8; len]; 4];
+            let mut scalar = vec![vec![0u8; len]; 4];
+            for (planes, flag) in [(&mut simd, true), (&mut scalar, false)] {
+                let mut it = planes.iter_mut().map(|v| v.as_mut_slice());
+                let out: [&mut [u8]; 4] = std::array::from_fn(|_| it.next().unwrap());
+                shuffle4_msb_first(src, out, flag);
+            }
+            assert_eq!(simd, scalar, "shuffle4 off={off} len={len}");
+
+            let planes: [&[u8]; 4] =
+                std::array::from_fn(|k| &backing[off + k * len..off + (k + 1) * len]);
+            let (mut a, mut b) = (vec![0f32; len], vec![0f32; len]);
+            unshuffle_row_f32_stride1(planes, &mut a, true);
+            unshuffle_row_f32_stride1(planes, &mut b, false);
+            let bits = |v: &[f32]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+            assert_eq!(bits(&a), bits(&b), "unshuffle1 off={off} len={len}");
+
+            let w = len / 3;
+            let planes3: [&[u8]; 4] =
+                std::array::from_fn(|k| &backing[off + k * w * 3..off + (k + 1) * w * 3]);
+            let mut s = [vec![0f32; w], vec![0f32; w], vec![0f32; w]];
+            let mut c = [vec![0f32; w], vec![0f32; w], vec![0f32; w]];
+            for (out, flag) in [(&mut s, true), (&mut c, false)] {
+                let [o0, o1, o2] = out;
+                unshuffle_row_f32_stride3(planes3, [o0, o1, o2], flag);
+            }
+            for band in 0..3 {
+                assert_eq!(
+                    bits(&s[band]),
+                    bits(&c[band]),
+                    "unshuffle3 off={off} len={len}"
+                );
+            }
+
+            let src = &backing[off..off + len];
+            let (mut a, mut b) = (vec![0u8; len], vec![0u8; len]);
+            diff_bytes_from(src, &mut a, 3);
+            for i in 0..len {
+                b[i] = if i < 3 {
+                    src[i]
+                } else {
+                    src[i].wrapping_sub(src[i - 3])
+                };
+            }
+            assert_eq!(a, b, "diff_bytes_from off={off} len={len}");
+        }
+    }
+}

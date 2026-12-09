@@ -31,11 +31,13 @@ assert_eq!(decoded, pixels);
 | Module | Functions |
 | :--- | :--- |
 | `predictor2` | `decode_in_place`, `encode_in_place` on `&mut [u8]` (1/2/4/8-byte widths, either `ByteOrder`, any stride) |
-| `predictor3` | `decode_{f32,f64,f16,f16_bits}`, `*_in_place`, `encode_{f32,f64,f16,f16_bits}`, `encode_in_place` |
+| `predictor3` | `decode_{f32,f64,f16,f16_bits}`, `*_in_place`, `encode_{f32,f64,f16,f16_bits}`, `encode_in_place`, `*_with_scratch`, `scratch_len` |
 | `shuffle` | `shuffle_planes_{2,4,8}`, `unshuffle_planes_{2,4,8}` |
 | root | `TileLayout`, `ByteOrder`, `Error`, `f16_to_f32`, `f32_to_f16_bits` |
 
 **Note on Predictor 3 layout:** decoded Predictor 3 output is **band-planar** (`dst[band * width * height + y * width + x]`), not pixel-interleaved. NaN payloads, signed zeros, and subnormals round-trip bit-exactly.
+
+**Scratch memory:** copying Predictor 3 decode and all Predictor 3 encodes need one scanline of scratch. The plain functions allocate it fallibly (returning `Error::AllocationFailed` rather than aborting) and only after every buffer length has been validated; the `*_with_scratch` variants take a caller-supplied buffer of `predictor3::scratch_len(layout, bytes_per_sample)` bytes and never allocate.
 
 ## SIMD status
 
