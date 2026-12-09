@@ -102,7 +102,7 @@ fuzz_target!(|inp: Input| {
         // Extreme dimensions with a tiny real buffer: must fail cleanly and touch nothing.
         let l = TileLayout::new(
             usize::MAX >> (a % 16),
-            1 + (usize::MAX >> (32 + b % 32)),
+            1 + (usize::MAX >> (usize::BITS / 2 + u32::from(b) % (usize::BITS / 2))),
             1 + usize::from(b % 4),
         );
         let mut buf = inp.bytes.clone();
