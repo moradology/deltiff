@@ -1,4 +1,4 @@
-use super::bytes;
+use super::{bytes, offsets, thin};
 use crate::predictor2::{decode_in_place, encode_in_place};
 use crate::{ByteOrder, Error, TileLayout};
 
@@ -69,6 +69,7 @@ fn known_answer_vectors() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "exhaustive sweep; too slow under Miri")]
 fn encode_matches_reference_and_decode_roundtrips_bit_exact() {
     for bps in [1usize, 2, 4, 8] {
         for spp in [1usize, 2, 3, 4, 5, 7] {
@@ -121,6 +122,7 @@ fn big_endian_equals_little_endian_with_byte_swapped_samples() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "exhaustive sweep; too slow under Miri")]
 fn large_tiles_exercise_long_vector_loops() {
     for bps in [1usize, 2, 4, 8] {
         for spp in [1usize, 3] {
@@ -232,13 +234,13 @@ fn misaligned_subslices_match_reference_and_leave_margins_untouched() {
     const PAD: u8 = 0x3B;
     for bps in [1usize, 2, 4, 8] {
         for spp in [1usize, 3, 4] {
-            for w in [1usize, 7, 8, 9, 15, 16, 17, 31, 32, 33, 47, 48, 49] {
+            for w in thin(&[1usize, 7, 8, 9, 15, 16, 17, 31, 32, 33, 47, 48, 49], 4) {
                 for bo in ORDERS {
                     let l = TileLayout::new(w, 2, spp);
                     let len = w * 2 * spp * bps;
                     let orig = bytes(len, (w * 97 + spp * 13 + bps) as u64);
                     let want = ref_encode(&orig, l, bps, bo);
-                    for off in 0..32usize {
+                    for off in offsets() {
                         let mut backing = vec![PAD; off + len + 11];
                         backing[off..off + len].copy_from_slice(&orig);
                         encode_in_place(&mut backing[off..off + len + 11], l, bps, bo).unwrap();

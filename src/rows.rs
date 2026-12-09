@@ -87,12 +87,14 @@ unsafe fn diff_stride1_simd<const ELEM_BYTES: usize>(row: &mut [u8]) {
 #[cfg(target_arch = "aarch64")]
 #[inline(always)]
 unsafe fn diff_u8_stride3_neon(row: &mut [u8]) {
-    use std::arch::aarch64::*;
+    use core::arch::aarch64::*;
     let len = row.len();
     let ptr = row.as_mut_ptr();
     // SAFETY: NEON is mandatory on `aarch64`; pure register splat intrinsics.
     let mut p0 = unsafe { vdupq_n_u8(0) };
+    // SAFETY: as above.
     let mut p1 = unsafe { vdupq_n_u8(0) };
+    // SAFETY: as above.
     let mut p2 = unsafe { vdupq_n_u8(0) };
     let mut i = 0usize;
     while i + 48 <= len {
@@ -144,7 +146,7 @@ unsafe fn diff_u8_stride3_neon(row: &mut [u8]) {
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
 unsafe fn diff_u8_stride3_avx2(row: &mut [u8]) {
-    use std::arch::x86_64::*;
+    use core::arch::x86_64::*;
     let len = row.len();
     let ptr = row.as_mut_ptr();
     let mut prev = _mm_setzero_si128();
@@ -153,6 +155,7 @@ unsafe fn diff_u8_stride3_avx2(row: &mut [u8]) {
         // SAFETY: `i + 16 <= len` guarantees 16 readable/writable bytes at `ptr.add(i)`.
         let v = unsafe { _mm_loadu_si128(ptr.add(i) as *const __m128i) };
         let shifted = _mm_alignr_epi8::<13>(v, prev);
+        // SAFETY: same 16 bytes at `ptr.add(i)` as the load above; the store is unaligned.
         unsafe { _mm_storeu_si128(ptr.add(i) as *mut __m128i, _mm_sub_epi8(v, shifted)) };
         prev = v;
         i += 16;
@@ -288,8 +291,8 @@ pub(crate) fn diff_bytes_from(src: &[u8], dst: &mut [u8], stride: usize) {
     dst[..head].copy_from_slice(&src[..head]);
     let mut i = head;
     #[cfg(target_arch = "aarch64")]
-    {
-        use std::arch::aarch64::*;
+    if simd_available() {
+        use core::arch::aarch64::*;
         while i + 16 <= len {
             // SAFETY: NEON is mandatory on `aarch64`; `i >= stride` and `i + 16 <= len == dst.len()`
             // guarantee 16 readable bytes at `src.as_ptr().add(i)` and `src.as_ptr().add(i - stride)`
@@ -303,8 +306,8 @@ pub(crate) fn diff_bytes_from(src: &[u8], dst: &mut [u8], stride: usize) {
         }
     }
     #[cfg(target_arch = "x86_64")]
-    if std::is_x86_feature_detected!("avx2") {
-        // SAFETY: AVX2 availability verified above; `*i >= stride` and `src.len() == dst.len()`.
+    if simd_available() {
+        // SAFETY: `simd_available()` verified AVX2; `*i >= stride` and `src.len() == dst.len()`.
         unsafe { diff_bytes_from_avx2_tail(src, dst, stride, &mut i) };
     }
     while i < len {
@@ -321,7 +324,7 @@ pub(crate) fn diff_bytes_from(src: &[u8], dst: &mut [u8], stride: usize) {
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
 unsafe fn diff_bytes_from_avx2_tail(src: &[u8], dst: &mut [u8], stride: usize, i: &mut usize) {
-    use std::arch::x86_64::*;
+    use core::arch::x86_64::*;
     let len = src.len();
     while *i + 32 <= len {
         // SAFETY: `*i + 32 <= len` guarantees 32 readable bytes at `src.as_ptr().add(*i)`.
@@ -345,28 +348,45 @@ unsafe fn diff_bytes_from_avx2_tail(src: &[u8], dst: &mut [u8], stride: usize, i
 
 /// Whether the vector kernels for this target may be called.
 ///
-/// `x86_64` requires runtime AVX2 detection; NEON is mandatory on `aarch64`; WASM requires the
+/// `x86_64` requires AVX2: detected at runtime with the `std` feature, otherwise only when
+/// compiled with `-C target-feature=+avx2`. NEON is mandatory on `aarch64`; WASM requires the
 /// `simd128` target feature at compile time. Everything else is scalar-only.
-#[cfg(target_arch = "x86_64")]
+///
+/// Building with `RUSTFLAGS="--cfg tiff_predictor_force_scalar"` forces the scalar paths on
+/// every target (used for scalar-control CI runs and Miri).
+#[cfg(all(target_arch = "x86_64", not(tiff_predictor_force_scalar)))]
 #[inline]
 pub(crate) fn simd_available() -> bool {
-    std::is_x86_feature_detected!("avx2")
+    #[cfg(feature = "std")]
+    {
+        std::is_x86_feature_detected!("avx2")
+    }
+    #[cfg(not(feature = "std"))]
+    {
+        cfg!(target_feature = "avx2")
+    }
 }
 
-#[cfg(any(
-    target_arch = "aarch64",
-    all(target_arch = "wasm32", target_feature = "simd128")
+#[cfg(all(
+    any(
+        target_arch = "aarch64",
+        all(target_arch = "wasm32", target_feature = "simd128")
+    ),
+    not(tiff_predictor_force_scalar)
 ))]
 #[inline]
 pub(crate) fn simd_available() -> bool {
     true
 }
 
-#[cfg(not(any(
-    target_arch = "aarch64",
-    target_arch = "x86_64",
-    all(target_arch = "wasm32", target_feature = "simd128")
-)))]
+#[cfg(any(
+    tiff_predictor_force_scalar,
+    not(any(
+        target_arch = "aarch64",
+        target_arch = "x86_64",
+        all(target_arch = "wasm32", target_feature = "simd128")
+    ))
+))]
 #[inline]
 pub(crate) fn simd_available() -> bool {
     false
@@ -787,7 +807,7 @@ pub(crate) fn unshuffle_row_f32_stride3(planes: [&[u8]; 4], dst: [&mut [f32]; 3]
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
 unsafe fn shuffle4_msb_first_simd(src: &[u8], out: [*mut u8; 4], n: usize) -> usize {
-    use std::arch::x86_64::*;
+    use core::arch::x86_64::*;
     let sptr = src.as_ptr();
     let shuf = _mm_setr_epi8(0, 4, 8, 12, 1, 5, 9, 13, 2, 6, 10, 14, 3, 7, 11, 15);
     let mut i = 0usize;
@@ -834,7 +854,7 @@ unsafe fn shuffle4_msb_first_simd(src: &[u8], out: [*mut u8; 4], n: usize) -> us
 /// `src.len() >= n * 4` and each `out[k]` points to `>= n` writable bytes.
 #[cfg(target_arch = "aarch64")]
 unsafe fn shuffle4_msb_first_simd(src: &[u8], out: [*mut u8; 4], n: usize) -> usize {
-    use std::arch::aarch64::*;
+    use core::arch::aarch64::*;
     let sp = src.as_ptr();
     let mut i = 0usize;
     while i + 16 <= n {

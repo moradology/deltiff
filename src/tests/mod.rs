@@ -20,3 +20,22 @@ pub(crate) fn bytes(len: usize, seed: u64) -> Vec<u8> {
         })
         .collect()
 }
+
+/// Start offsets for misalignment sweeps. Miri gets a representative subset (every residue
+/// mod 2/4/8 is still covered) because the full sweep takes far too long under interpretation.
+pub(crate) fn offsets() -> Vec<usize> {
+    if cfg!(miri) {
+        vec![0, 1, 2, 3, 5, 7]
+    } else {
+        (0..32).collect()
+    }
+}
+
+/// Under Miri, keep every `n`-th item of an exhaustive parameter list.
+pub(crate) fn thin<T: Copy>(items: &[T], n: usize) -> Vec<T> {
+    if cfg!(miri) {
+        items.iter().copied().step_by(n).collect()
+    } else {
+        items.to_vec()
+    }
+}

@@ -22,6 +22,7 @@ fn pattern(len: usize, pattern: u8) -> Vec<u8> {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "exhaustive sweep; too slow under Miri")]
 fn prefix_sum_scalar_roundtrips_horizontal_diff_across_strides_and_wrapping() {
     for stride in [1usize, 2, 3, 4, 5, 7, 8, 16] {
         for &len in LENS {

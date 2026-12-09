@@ -8,10 +8,26 @@ repository = "https://github.com/moradology/tiff-predictor"
 description = "SIMD-accelerated TIFF Predictor 2 and 3 (horizontal differencing, floating-point) plus byte-plane shuffle/unshuffle"
 readme = "README.md"
 keywords = ["tiff", "geotiff", "predictor", "simd", "compression"]
-categories = ["encoding", "multimedia::images", "algorithms"]
+categories = ["encoding", "multimedia::images", "algorithms", "no-std"]
+include = ["/src/**/*.rs", "/Cargo.toml", "/README.md", "/LICENSE"]
+
+[features]
+default = ["std"]
+## Runtime AVX2 detection on x86_64. Disable for `no_std` (+ `alloc`) builds.
+std = []
 
 [dependencies]
 
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
+
 [lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
+missing_docs = "warn"
+missing_debug_implementations = "warn"
 unreachable_pub = "warn"
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(tiff_predictor_force_scalar)", "cfg(docsrs)"] }
+
+[lints.clippy]
+undocumented_unsafe_blocks = "deny"

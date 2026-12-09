@@ -32,9 +32,23 @@
 //! # Ok::<(), tiff_predictor::Error>(())
 //! ```
 
-#![warn(unreachable_pub)]
-#![deny(unsafe_op_in_unsafe_fn)]
-#![warn(missing_docs)]
+//!
+//! # Features
+//!
+//! * `std` (default): enables runtime AVX2 detection on `x86_64`. Without it the crate is
+//!   `#![no_std]` (it still needs `alloc` for Predictor 3 scratch), and AVX2 kernels are used
+//!   only when the build enables `target-feature=+avx2`.
+//!
+//! # Safety
+//!
+//! The vector kernels use `unsafe` intrinsics; every block carries a `// SAFETY:` comment
+//! (enforced by `clippy::undocumented_unsafe_blocks`), loads and stores are unaligned, and every
+//! kernel is tested bit-for-bit against its scalar counterpart, including misaligned subslices.
+
+#![cfg_attr(not(any(feature = "std", test)), no_std)]
+#![cfg_attr(docsrs, feature(doc_cfg))]
+
+extern crate alloc;
 
 mod error;
 mod half;

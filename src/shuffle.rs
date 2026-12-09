@@ -17,18 +17,29 @@ use crate::rows::{shuffle4_msb_first, simd_available};
 pub fn unshuffle_planes_2(p0: &[u8], p1: &[u8], dst: &mut [u8]) {
     let count = p0.len().min(p1.len()).min(dst.len() / 2);
     #[cfg_attr(
-        not(all(target_arch = "wasm32", target_feature = "simd128")),
+        not(all(
+            target_arch = "wasm32",
+            target_feature = "simd128",
+            not(tiff_predictor_force_scalar)
+        )),
         allow(unused_mut)
     )]
     let mut i = 0usize;
 
-    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    #[cfg(all(
+        target_arch = "wasm32",
+        target_feature = "simd128",
+        not(tiff_predictor_force_scalar)
+    ))]
     {
         use core::arch::wasm32::*;
         let a_ptr = p0.as_ptr();
         let b_ptr = p1.as_ptr();
         let d_ptr = dst.as_mut_ptr();
         while i + 16 <= count {
+            // SAFETY: `i + 16 <= count <= p0.len(), p1.len()` gives 16 readable bytes in each
+            // plane, and `count <= dst.len() / 2` gives 32 writable bytes at `i * 2`.
+            // `v128_load`/`v128_store` are unaligned.
             unsafe {
                 let a = v128_load(a_ptr.add(i) as *const v128);
                 let b = v128_load(b_ptr.add(i) as *const v128);
@@ -67,12 +78,20 @@ pub fn unshuffle_planes_4(p0: &[u8], p1: &[u8], p2: &[u8], p3: &[u8], dst: &mut 
         .min(p3.len())
         .min(dst.len() / 4);
     #[cfg_attr(
-        not(all(target_arch = "wasm32", target_feature = "simd128")),
+        not(all(
+            target_arch = "wasm32",
+            target_feature = "simd128",
+            not(tiff_predictor_force_scalar)
+        )),
         allow(unused_mut)
     )]
     let mut i = 0usize;
 
-    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    #[cfg(all(
+        target_arch = "wasm32",
+        target_feature = "simd128",
+        not(tiff_predictor_force_scalar)
+    ))]
     {
         use core::arch::wasm32::*;
         let p0_ptr = p0.as_ptr();
@@ -81,6 +100,8 @@ pub fn unshuffle_planes_4(p0: &[u8], p1: &[u8], p2: &[u8], p3: &[u8], dst: &mut 
         let p3_ptr = p3.as_ptr();
         let d_ptr = dst.as_mut_ptr();
         while i + 16 <= count {
+            // SAFETY: `i + 16 <= count <= p*.len()` gives 16 readable bytes in each plane, and
+            // `count <= dst.len() / 4` gives 64 writable bytes at `i * 4`. Accesses are unaligned.
             unsafe {
                 let a = v128_load(p0_ptr.add(i) as *const v128);
                 let b = v128_load(p1_ptr.add(i) as *const v128);
@@ -137,16 +158,27 @@ pub fn unshuffle_planes_8(planes: [&[u8]; 8], dst: &mut [u8]) {
         count = count.min(p.len());
     }
     #[cfg_attr(
-        not(all(target_arch = "wasm32", target_feature = "simd128")),
+        not(all(
+            target_arch = "wasm32",
+            target_feature = "simd128",
+            not(tiff_predictor_force_scalar)
+        )),
         allow(unused_mut)
     )]
     let mut i = 0usize;
 
-    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    #[cfg(all(
+        target_arch = "wasm32",
+        target_feature = "simd128",
+        not(tiff_predictor_force_scalar)
+    ))]
     {
         use core::arch::wasm32::*;
         let d_ptr = dst.as_mut_ptr();
         while i + 16 <= count {
+            // SAFETY: `i + 16 <= count <= planes[k].len()` gives 16 readable bytes in each plane,
+            // and `count <= dst.len() / 8` gives 128 writable bytes at `i * 8`. Accesses are
+            // unaligned.
             unsafe {
                 let p0 = v128_load(planes[0].as_ptr().add(i) as *const v128);
                 let p1 = v128_load(planes[1].as_ptr().add(i) as *const v128);

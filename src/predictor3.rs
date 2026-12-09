@@ -33,6 +33,8 @@
 //! `*_with_scratch` variants, which never allocate. Buffers are validated before any
 //! allocation, so a hostile layout with a tiny input cannot trigger a large allocation.
 
+use alloc::vec::Vec;
+
 use crate::rows::{
     diff_bytes_from, prefix_sum_scalar, prefix_sum_stride1, prefix_sum_stride3, shuffle4_msb_first,
     simd_available, unshuffle_row_f32_stride1, unshuffle_row_f32_stride3,
@@ -127,7 +129,7 @@ fn scatter_row<const B: usize, T: Copy>(
     for x in 0..d.width {
         for b in 0..d.spp {
             let idx = x * d.spp + b;
-            let bytes: [u8; B] = std::array::from_fn(|k| row[(B - 1 - k) * spr + idx]);
+            let bytes: [u8; B] = core::array::from_fn(|k| row[(B - 1 - k) * spr + idx]);
             dst[b * d.pixels + y * d.width + x] = conv(bytes);
         }
     }

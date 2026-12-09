@@ -8,25 +8,39 @@
 //! Every helper is `#[inline(always)]` (or `#[target_feature(enable = "avx2")] #[inline]` on
 //! `x86_64`) so the row drivers compile down to the exact native SIMD instruction sequences.
 //! All intrinsics use unaligned loads/stores; no alignment is required of callers.
+//!
+//! # Safety contract
+//!
+//! Every `unsafe fn` here requires the SIMD feature its module is compiled for: AVX2 on
+//! `x86_64` (callers check `rows::simd_available`), NEON on `aarch64` (mandatory), or
+//! `simd128` on `wasm32` (compile-time). Functions taking pointers additionally document how
+//! many bytes must be readable/writable from each pointer in their `# Safety` section.
 
 #[cfg(target_arch = "aarch64")]
 pub(crate) mod ops {
-    use std::arch::aarch64::*;
+    use core::arch::aarch64::*;
 
     pub(crate) type V128 = uint8x16_t;
 
     #[inline(always)]
     pub(crate) unsafe fn zero() -> V128 {
+        // SAFETY: register-only intrinsics; the SIMD target feature is guaranteed by this function's contract (see module docs).
         unsafe { vdupq_n_u8(0) }
     }
 
+    /// # Safety
+    /// `ptr` must be valid for 16 bytes of reads.
     #[inline(always)]
     pub(crate) unsafe fn load16(ptr: *const u8) -> V128 {
+        // SAFETY: the caller guarantees 16 readable bytes at `ptr`; the load is unaligned.
         unsafe { vld1q_u8(ptr) }
     }
 
+    /// # Safety
+    /// `ptr` must be valid for 16 bytes of writes.
     #[inline(always)]
     pub(crate) unsafe fn store16(ptr: *mut u8, v: V128) {
+        // SAFETY: the caller guarantees 16 writable bytes at `ptr`; the store is unaligned.
         unsafe { vst1q_u8(ptr, v) };
     }
 
@@ -34,36 +48,45 @@ pub(crate) mod ops {
     /// lane-wise predecessor vector for `v`.
     #[inline(always)]
     pub(crate) unsafe fn alignr_prev<const ELEM_BYTES: usize>(prev: V128, v: V128) -> V128 {
-        match ELEM_BYTES {
-            1 => unsafe { vextq_u8::<15>(prev, v) },
-            2 => unsafe { vextq_u8::<14>(prev, v) },
-            4 => unsafe { vextq_u8::<12>(prev, v) },
-            8 => unsafe { vextq_u8::<8>(prev, v) },
-            _ => unreachable!(),
+        // SAFETY: register-only NEON intrinsics; NEON is mandatory on `aarch64`.
+        unsafe {
+            match ELEM_BYTES {
+                1 => vextq_u8::<15>(prev, v),
+                2 => vextq_u8::<14>(prev, v),
+                4 => vextq_u8::<12>(prev, v),
+                8 => vextq_u8::<8>(prev, v),
+                _ => unreachable!(),
+            }
         }
     }
 
     #[inline(always)]
     pub(crate) unsafe fn sub_elem<const ELEM_BYTES: usize>(a: V128, b: V128) -> V128 {
-        match ELEM_BYTES {
-            1 => unsafe { vsubq_u8(a, b) },
-            2 => unsafe {
-                vreinterpretq_u8_u16(vsubq_u16(vreinterpretq_u16_u8(a), vreinterpretq_u16_u8(b)))
-            },
-            4 => unsafe {
-                vreinterpretq_u8_u32(vsubq_u32(vreinterpretq_u32_u8(a), vreinterpretq_u32_u8(b)))
-            },
-            8 => unsafe {
-                vreinterpretq_u8_u64(vsubq_u64(vreinterpretq_u64_u8(a), vreinterpretq_u64_u8(b)))
-            },
-            _ => unreachable!(),
+        // SAFETY: register-only NEON intrinsics; NEON is mandatory on `aarch64`.
+        unsafe {
+            match ELEM_BYTES {
+                1 => vsubq_u8(a, b),
+                2 => vreinterpretq_u8_u16(vsubq_u16(
+                    vreinterpretq_u16_u8(a),
+                    vreinterpretq_u16_u8(b),
+                )),
+                4 => vreinterpretq_u8_u32(vsubq_u32(
+                    vreinterpretq_u32_u8(a),
+                    vreinterpretq_u32_u8(b),
+                )),
+                8 => vreinterpretq_u8_u64(vsubq_u64(
+                    vreinterpretq_u64_u8(a),
+                    vreinterpretq_u64_u8(b),
+                )),
+                _ => unreachable!(),
+            }
         }
     }
 }
 
 #[cfg(target_arch = "x86_64")]
 pub(crate) mod ops {
-    use std::arch::x86_64::*;
+    use core::arch::x86_64::*;
 
     pub(crate) type V128 = __m128i;
 
@@ -73,15 +96,21 @@ pub(crate) mod ops {
         _mm_setzero_si128()
     }
 
+    /// # Safety
+    /// `ptr` must be valid for 16 bytes of reads.
     #[target_feature(enable = "avx2")]
     #[inline]
     pub(crate) unsafe fn load16(ptr: *const u8) -> V128 {
+        // SAFETY: the caller guarantees 16 readable bytes at `ptr`; the load is unaligned.
         unsafe { _mm_loadu_si128(ptr as *const __m128i) }
     }
 
+    /// # Safety
+    /// `ptr` must be valid for 16 bytes of writes.
     #[target_feature(enable = "avx2")]
     #[inline]
     pub(crate) unsafe fn store16(ptr: *mut u8, v: V128) {
+        // SAFETY: the caller guarantees 16 writable bytes at `ptr`; the store is unaligned.
         unsafe { _mm_storeu_si128(ptr as *mut __m128i, v) };
     }
 
@@ -116,7 +145,7 @@ pub(crate) mod ops {
 
 #[cfg(target_arch = "aarch64")]
 pub(crate) mod decode {
-    use std::arch::aarch64::*;
+    use core::arch::aarch64::*;
 
     pub(crate) type Carry1 = uint8x16_t;
     pub(crate) type Carry3 = [uint8x16_t; 3];
@@ -132,11 +161,15 @@ pub(crate) mod decode {
 
     #[inline(always)]
     pub(crate) unsafe fn carry1_zero() -> Carry1 {
+        // SAFETY: register-only intrinsics; the SIMD target feature is guaranteed by this function's contract (see module docs).
         unsafe { vdupq_n_u8(0) }
     }
 
+    /// # Safety
+    /// `ptr` must be valid for 16 bytes of reads and writes.
     #[inline(always)]
     pub(crate) unsafe fn prefix_sum_u8_stride1_16(ptr: *mut u8, carry: &mut Carry1) {
+        // SAFETY: the caller guarantees 16 readable/writable bytes at `ptr`; accesses are unaligned.
         unsafe {
             let zero = vdupq_n_u8(0);
             let mut v = vld1q_u8(ptr);
@@ -152,11 +185,13 @@ pub(crate) mod decode {
 
     #[inline(always)]
     pub(crate) unsafe fn carry3_zero() -> Carry3 {
+        // SAFETY: register-only intrinsics; the SIMD target feature is guaranteed by this function's contract (see module docs).
         unsafe { [vdupq_n_u8(0); 3] }
     }
 
     #[inline(always)]
     unsafe fn kstone_u8_16(mut ch: uint8x16_t, carry: &mut uint8x16_t) -> uint8x16_t {
+        // SAFETY: register-only intrinsics; the SIMD target feature is guaranteed by this function's contract (see module docs).
         unsafe {
             let zero = vdupq_n_u8(0);
             ch = vaddq_u8(ch, vextq_u8::<15>(zero, ch));
@@ -169,8 +204,11 @@ pub(crate) mod decode {
         }
     }
 
+    /// # Safety
+    /// `ptr` must be valid for `STRIDE3_READ_BYTES` bytes of reads and writes.
     #[inline(always)]
     pub(crate) unsafe fn prefix_sum_u8_stride3_chunk(ptr: *mut u8, carry: &mut Carry3) {
+        // SAFETY: the caller guarantees `STRIDE3_READ_BYTES` readable/writable bytes at `ptr` (writes touch no more than that); accesses are unaligned.
         unsafe {
             let mut v = vld3q_u8(ptr);
             v.0 = kstone_u8_16(v.0, &mut carry[0]);
@@ -184,20 +222,25 @@ pub(crate) mod decode {
 
     #[inline(always)]
     pub(crate) unsafe fn p2_f32_carry_zero() -> P2F32Carry {
+        // SAFETY: register-only intrinsics; the SIMD target feature is guaranteed by this function's contract (see module docs).
         unsafe { vdupq_n_u32(0) }
     }
 
     #[inline(always)]
     pub(crate) unsafe fn p2_f32_carry_scalar(carry: P2F32Carry) -> u32 {
+        // SAFETY: register-only intrinsics; the SIMD target feature is guaranteed by this function's contract (see module docs).
         unsafe { vgetq_lane_u32::<0>(carry) }
     }
 
+    /// # Safety
+    /// `src_ptr` must be valid for `P2_F32_LANES * 4` bytes of reads and `dst_ptr` for as many bytes of writes (they may alias).
     #[inline(always)]
     pub(crate) unsafe fn p2_f32_step_chunk(
         src_ptr: *const u8,
         dst_ptr: *mut u8,
         carry: &mut P2F32Carry,
     ) {
+        // SAFETY: the caller guarantees `P2_F32_LANES * 4` readable bytes at `src_ptr` and writable bytes at `dst_ptr`; accesses are unaligned.
         unsafe {
             let zero = vdupq_n_u32(0);
             // Byte load + reinterpret: no alignment assumption on the `u8` pointer.
@@ -214,15 +257,19 @@ pub(crate) mod decode {
 
     #[inline(always)]
     pub(crate) unsafe fn p2_u16_carry_zero() -> P2U16Carry {
+        // SAFETY: register-only intrinsics; the SIMD target feature is guaranteed by this function's contract (see module docs).
         unsafe { vdupq_n_u16(0) }
     }
 
+    /// # Safety
+    /// `src_ptr` must be valid for 16 bytes of reads and `dst_ptr` for 16 bytes of writes (they may alias).
     #[inline(always)]
     pub(crate) unsafe fn p2_u16_step_8(
         src_ptr: *const u8,
         dst_ptr: *mut u8,
         carry: &mut P2U16Carry,
     ) {
+        // SAFETY: the caller guarantees 16 readable bytes at `src_ptr` and 16 writable bytes at `dst_ptr`; accesses are unaligned.
         unsafe {
             let zero = vdupq_n_u16(0);
             // Byte load + reinterpret: no alignment assumption on the `u8` pointer.
@@ -238,11 +285,14 @@ pub(crate) mod decode {
 
     // ---- Predictor 3 Byte Unshuffle ----
 
+    /// # Safety
+    /// `dst_f32` must be valid for 16 `f32` writes.
     #[inline(always)]
     unsafe fn transpose_and_store_16_f32(
         bytes: [uint8x16_t; 4], // [LSB (p3), byte 1 (p2), byte 2 (p1), MSB (p0)]
         dst_f32: *mut f32,
     ) {
+        // SAFETY: the caller guarantees 16 writable `f32`s at `dst_f32`; stores are unaligned.
         unsafe {
             let [b0, b1, b2, b3] = bytes;
             let lo01 = vzip1q_u8(b0, b1);
@@ -274,8 +324,11 @@ pub(crate) mod decode {
         }
     }
 
+    /// # Safety
+    /// each plane pointer must be valid for `P3_STRIDE1_LANES` bytes of reads and `dst` for `P3_STRIDE1_LANES` `f32` writes.
     #[inline(always)]
     pub(crate) unsafe fn p3_unshuffle_stride1_chunk(planes: [*const u8; 4], dst: *mut f32) {
+        // SAFETY: the caller guarantees `P3_STRIDE1_LANES` readable bytes per plane and as many writable `f32`s at `dst`; accesses are unaligned.
         unsafe {
             let [p0, p1, p2, p3] = planes;
             let b0 = vld1q_u8(p3);
@@ -286,8 +339,11 @@ pub(crate) mod decode {
         }
     }
 
+    /// # Safety
+    /// each plane pointer must be valid for 48 bytes of reads and each `dsts[k]` for 16 `f32` writes.
     #[inline(always)]
     pub(crate) unsafe fn p3_unshuffle_stride3_16(planes: [*const u8; 4], dsts: [*mut f32; 3]) {
+        // SAFETY: the caller guarantees 48 readable bytes per plane and 16 writable `f32`s per destination, exactly what the callees require.
         unsafe {
             let [p0, p1, p2, p3] = planes;
             let d3 = vld3q_u8(p3);
@@ -303,7 +359,7 @@ pub(crate) mod decode {
 
 #[cfg(target_arch = "x86_64")]
 pub(crate) mod decode {
-    use std::arch::x86_64::*;
+    use core::arch::x86_64::*;
 
     pub(crate) type Carry1 = __m128i;
     pub(crate) type Carry3 = __m128i;
@@ -323,16 +379,20 @@ pub(crate) mod decode {
         _mm_setzero_si128()
     }
 
+    /// # Safety
+    /// `ptr` must be valid for 16 bytes of reads and writes.
     #[target_feature(enable = "avx2")]
     #[inline]
     pub(crate) unsafe fn prefix_sum_u8_stride1_16(ptr: *mut u8, carry: &mut Carry1) {
         let bcast_last = _mm_set1_epi8(15);
+        // SAFETY: the caller guarantees 16 readable/writable bytes at `ptr`; accesses are unaligned.
         let mut v = unsafe { _mm_loadu_si128(ptr as *const __m128i) };
         v = _mm_add_epi8(v, _mm_slli_si128::<1>(v));
         v = _mm_add_epi8(v, _mm_slli_si128::<2>(v));
         v = _mm_add_epi8(v, _mm_slli_si128::<4>(v));
         v = _mm_add_epi8(v, _mm_slli_si128::<8>(v));
         v = _mm_add_epi8(v, *carry);
+        // SAFETY: the caller guarantees 16 readable/writable bytes at `ptr`; accesses are unaligned.
         unsafe { _mm_storeu_si128(ptr as *mut __m128i, v) };
         *carry = _mm_shuffle_epi8(v, bcast_last);
     }
@@ -343,14 +403,18 @@ pub(crate) mod decode {
         _mm_setzero_si128()
     }
 
+    /// # Safety
+    /// `ptr` must be valid for `STRIDE3_READ_BYTES` bytes of reads and writes.
     #[target_feature(enable = "avx2")]
     #[inline]
     pub(crate) unsafe fn prefix_sum_u8_stride3_chunk(ptr: *mut u8, carry: &mut Carry3) {
         let bcast_last3 = _mm_setr_epi8(9, 10, 11, 9, 10, 11, 9, 10, 11, 9, 10, 11, -1, -1, -1, -1);
+        // SAFETY: the caller guarantees `STRIDE3_READ_BYTES` readable/writable bytes at `ptr` (writes touch no more than that); accesses are unaligned.
         let mut v = unsafe { _mm_loadu_si128(ptr as *const __m128i) };
         v = _mm_add_epi8(v, _mm_slli_si128::<3>(v));
         v = _mm_add_epi8(v, _mm_slli_si128::<6>(v));
         v = _mm_add_epi8(v, *carry);
+        // SAFETY: the caller guarantees `STRIDE3_READ_BYTES` readable/writable bytes at `ptr` (writes touch no more than that); accesses are unaligned.
         unsafe {
             _mm_storel_epi64(ptr as *mut __m128i, v);
             (ptr.add(8) as *mut i32).write_unaligned(_mm_extract_epi32::<2>(v));
@@ -372,6 +436,8 @@ pub(crate) mod decode {
         _mm_cvtsi128_si32(_mm256_castsi256_si128(carry)) as u32
     }
 
+    /// # Safety
+    /// `src_ptr` must be valid for `P2_F32_LANES * 4` bytes of reads and `dst_ptr` for as many bytes of writes (they may alias).
     #[target_feature(enable = "avx2")]
     #[inline]
     pub(crate) unsafe fn p2_f32_step_chunk(
@@ -379,6 +445,7 @@ pub(crate) mod decode {
         dst_ptr: *mut u8,
         carry: &mut P2F32Carry,
     ) {
+        // SAFETY: the caller guarantees `P2_F32_LANES * 4` readable bytes at `src_ptr` and writable bytes at `dst_ptr`; accesses are unaligned.
         let mut v = unsafe { _mm256_loadu_si256(src_ptr as *const __m256i) };
         v = _mm256_add_epi32(v, _mm256_slli_si256::<4>(v));
         v = _mm256_add_epi32(v, _mm256_slli_si256::<8>(v));
@@ -387,6 +454,7 @@ pub(crate) mod decode {
         v = _mm256_add_epi32(v, *carry);
         *carry = _mm256_shuffle_epi32::<0xFF>(_mm256_permute2x128_si256::<0x11>(v, v));
         let fv = _mm256_castsi256_ps(v);
+        // SAFETY: the caller guarantees `P2_F32_LANES * 4` readable bytes at `src_ptr` and writable bytes at `dst_ptr`; accesses are unaligned.
         unsafe { _mm256_storeu_ps(dst_ptr as *mut f32, fv) };
     }
 
@@ -398,6 +466,8 @@ pub(crate) mod decode {
         _mm_setzero_si128()
     }
 
+    /// # Safety
+    /// `src_ptr` must be valid for 16 bytes of reads and `dst_ptr` for 16 bytes of writes (they may alias).
     #[target_feature(enable = "avx2")]
     #[inline]
     pub(crate) unsafe fn p2_u16_step_8(
@@ -405,6 +475,7 @@ pub(crate) mod decode {
         dst_ptr: *mut u8,
         carry: &mut P2U16Carry,
     ) {
+        // SAFETY: the caller guarantees 16 readable bytes at `src_ptr` and 16 writable bytes at `dst_ptr`; accesses are unaligned.
         let mut v = unsafe { _mm_loadu_si128(src_ptr as *const __m128i) };
         v = _mm_add_epi16(v, _mm_slli_si128::<2>(v));
         v = _mm_add_epi16(v, _mm_slli_si128::<4>(v));
@@ -416,15 +487,19 @@ pub(crate) mod decode {
                 14, 15, 14, 15, 14, 15, 14, 15, 14, 15, 14, 15, 14, 15, 14, 15,
             ),
         );
+        // SAFETY: the caller guarantees 16 readable bytes at `src_ptr` and 16 writable bytes at `dst_ptr`; accesses are unaligned.
         unsafe { _mm_storeu_si128(dst_ptr as *mut __m128i, v) };
     }
 
     // ---- Predictor 3 Byte Unshuffle ----
 
+    /// # Safety
+    /// each plane pointer must be valid for `P3_STRIDE1_LANES` bytes of reads and `dst` for `P3_STRIDE1_LANES` `f32` writes.
     #[target_feature(enable = "avx2")]
     #[inline]
     pub(crate) unsafe fn p3_unshuffle_stride1_chunk(planes: [*const u8; 4], dst: *mut f32) {
         let [p0, p1, p2, p3] = planes;
+        // SAFETY: the caller guarantees `P3_STRIDE1_LANES` readable bytes per plane and as many writable `f32`s at `dst`; accesses are unaligned.
         let (b0, b1, b2, b3) = unsafe {
             (
                 _mm256_loadu_si256(p3 as *const __m256i),
@@ -448,6 +523,7 @@ pub(crate) mod decode {
         let f2 = _mm256_castsi256_ps(_mm256_permute2x128_si256::<0x31>(t0, t1));
         let f3 = _mm256_castsi256_ps(_mm256_permute2x128_si256::<0x31>(t2, t3));
 
+        // SAFETY: the caller guarantees `P3_STRIDE1_LANES` readable bytes per plane and as many writable `f32`s at `dst`; accesses are unaligned.
         unsafe {
             _mm256_storeu_ps(dst, f0);
             _mm256_storeu_ps(dst.add(8), f1);
@@ -456,6 +532,8 @@ pub(crate) mod decode {
         }
     }
 
+    /// # Safety
+    /// `p` must be valid for 48 bytes of reads.
     #[target_feature(enable = "avx2")]
     #[inline]
     unsafe fn deinterleave_plane_48(p: *const u8) -> (__m128i, __m128i, __m128i) {
@@ -471,6 +549,7 @@ pub(crate) mod decode {
         let b_b = _mm_setr_epi8(-1, -1, -1, -1, -1, 1, 4, 7, 10, 13, -1, -1, -1, -1, -1, -1);
         let b_c = _mm_setr_epi8(-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, 0, 3, 6, 9, 12, 15);
 
+        // SAFETY: the caller guarantees 48 readable bytes at `p`; loads are unaligned.
         let (a, b, c) = unsafe {
             (
                 _mm_loadu_si128(p as *const __m128i),
@@ -493,6 +572,8 @@ pub(crate) mod decode {
         (c0, c1, c2)
     }
 
+    /// # Safety
+    /// `dst_p` must be valid for 16 `f32` writes.
     #[target_feature(enable = "avx2")]
     #[inline]
     unsafe fn transpose_store_16(bytes: [__m128i; 4], dst_p: *mut f32) {
@@ -509,20 +590,28 @@ pub(crate) mod decode {
 
         let v0 = _mm256_insertf128_ps::<1>(_mm256_castps128_ps256(f0), f1);
         let v1 = _mm256_insertf128_ps::<1>(_mm256_castps128_ps256(f2), f3);
+        // SAFETY: the caller guarantees 16 writable `f32`s at `dst_p`; stores are unaligned.
         unsafe {
             _mm256_storeu_ps(dst_p, v0);
             _mm256_storeu_ps(dst_p.add(8), v1);
         }
     }
 
+    /// # Safety
+    /// each plane pointer must be valid for 48 bytes of reads and each `dsts[k]` for 16 `f32` writes.
     #[target_feature(enable = "avx2")]
     #[inline]
     pub(crate) unsafe fn p3_unshuffle_stride3_16(planes: [*const u8; 4], dsts: [*mut f32; 3]) {
         let [p0, p1, p2, p3] = planes;
+        // SAFETY: the caller guarantees 48 readable bytes per plane and 16 writable `f32`s per destination, exactly what the callees require.
         let d3 = unsafe { deinterleave_plane_48(p3) };
+        // SAFETY: the caller guarantees 48 readable bytes per plane and 16 writable `f32`s per destination, exactly what the callees require.
         let d2 = unsafe { deinterleave_plane_48(p2) };
+        // SAFETY: the caller guarantees 48 readable bytes per plane and 16 writable `f32`s per destination, exactly what the callees require.
         let d1 = unsafe { deinterleave_plane_48(p1) };
+        // SAFETY: the caller guarantees 48 readable bytes per plane and 16 writable `f32`s per destination, exactly what the callees require.
         let d0 = unsafe { deinterleave_plane_48(p0) };
+        // SAFETY: the caller guarantees 48 readable bytes per plane and 16 writable `f32`s per destination, exactly what the callees require.
         unsafe {
             transpose_store_16([d3.0, d2.0, d1.0, d0.0], dsts[0]);
             transpose_store_16([d3.1, d2.1, d1.1, d0.1], dsts[1]);
@@ -552,9 +641,12 @@ pub(crate) mod decode {
         u8x16_splat(0)
     }
 
+    /// # Safety
+    /// `ptr` must be valid for 16 bytes of reads and writes.
     #[inline(always)]
     pub(crate) unsafe fn prefix_sum_u8_stride1_16(ptr: *mut u8, carry: &mut Carry1) {
         let zero = u8x16_splat(0);
+        // SAFETY: the caller guarantees 16 readable/writable bytes at `ptr`; accesses are unaligned.
         unsafe {
             let mut v = v128_load(ptr as *const v128);
             v = u8x16_add(
@@ -594,9 +686,12 @@ pub(crate) mod decode {
         u8x16_splat(0)
     }
 
+    /// # Safety
+    /// `ptr` must be valid for `STRIDE3_READ_BYTES` bytes of reads and writes.
     #[inline(always)]
     pub(crate) unsafe fn prefix_sum_u8_stride3_chunk(ptr: *mut u8, carry: &mut Carry3) {
         let zero = u8x16_splat(0);
+        // SAFETY: the caller guarantees `STRIDE3_READ_BYTES` readable/writable bytes at `ptr` (writes touch no more than that); accesses are unaligned.
         unsafe {
             let mut v = v128_load(ptr as *const v128);
             v = u8x16_add(
@@ -632,6 +727,8 @@ pub(crate) mod decode {
         u32x4_extract_lane::<0>(carry)
     }
 
+    /// # Safety
+    /// `src_ptr` must be valid for `P2_F32_LANES * 4` bytes of reads and `dst_ptr` for as many bytes of writes (they may alias).
     #[inline(always)]
     pub(crate) unsafe fn p2_f32_step_chunk(
         src_ptr: *const u8,
@@ -639,6 +736,7 @@ pub(crate) mod decode {
         carry: &mut P2F32Carry,
     ) {
         let zero = u32x4_splat(0);
+        // SAFETY: the caller guarantees `P2_F32_LANES * 4` readable bytes at `src_ptr` and writable bytes at `dst_ptr`; accesses are unaligned.
         unsafe {
             let mut v = v128_load(src_ptr as *const v128);
             v = u32x4_add(v, u32x4_shuffle::<3, 4, 5, 6>(zero, v));
@@ -657,12 +755,15 @@ pub(crate) mod decode {
         u16x8_splat(0)
     }
 
+    /// # Safety
+    /// `src_ptr` must be valid for 16 bytes of reads and `dst_ptr` for 16 bytes of writes (they may alias).
     #[inline(always)]
     pub(crate) unsafe fn p2_u16_step_8(
         src_ptr: *const u8,
         dst_ptr: *mut u8,
         carry: &mut P2U16Carry,
     ) {
+        // SAFETY: the caller guarantees 16 readable bytes at `src_ptr` and 16 writable bytes at `dst_ptr`; accesses are unaligned.
         unsafe {
             let zero = u16x8_splat(0);
             let mut v = v128_load(src_ptr as *const v128);
@@ -677,8 +778,11 @@ pub(crate) mod decode {
 
     // ---- Predictor 3 Byte Unshuffle ----
 
+    /// # Safety
+    /// each plane pointer must be valid for `P3_STRIDE1_LANES` bytes of reads and `dst` for `P3_STRIDE1_LANES` `f32` writes.
     #[inline(always)]
     pub(crate) unsafe fn p3_unshuffle_stride1_chunk(planes: [*const u8; 4], dst: *mut f32) {
+        // SAFETY: the caller guarantees `P3_STRIDE1_LANES` readable bytes per plane and as many writable `f32`s at `dst`; accesses are unaligned.
         unsafe {
             let [p0, p1, p2, p3] = planes;
             let b0 = v128_load(p3 as *const v128);

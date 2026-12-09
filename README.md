@@ -1,6 +1,6 @@
 # `tiff-predictor`
 
-**SIMD-accelerated TIFF Predictor 2 (horizontal differencing), Predictor 3 (floating-point byte-plane differencing), and 2/4/8-byte plane shuffle/unshuffle.** Pure buffer-in / buffer-out, zero dependencies. Extracted from [cogzilla](https://github.com/moradology/cogzilla).
+**SIMD-accelerated TIFF Predictor 2 (horizontal differencing), Predictor 3 (floating-point byte-plane differencing), and 2/4/8-byte plane shuffle/unshuffle.** Pure buffer-in / buffer-out, zero dependencies, `no_std` + `alloc` capable. Extracted from [cogzilla](https://github.com/moradology/cogzilla).
 
 Not yet published to crates.io.
 
@@ -52,7 +52,13 @@ assert_eq!(decoded, pixels);
 | `unshuffle_planes_{2,4,8}` | autovec | autovec | yes |
 | `shuffle_planes_4` | yes | yes | scalar |
 
-**Verification caveat:** AVX2 and scalar paths are tested on `x86_64`, and `wasm32-unknown-unknown` (with and without `-C target-feature=+simd128`) is type-checked in CI. The `aarch64` NEON code was carried over from `cogzilla` with stats-removal edits and has not yet been compiled or run in this repo's CI.
+**Verification:** CI runs the full test suite natively on x86_64 (AVX2) and `ubuntu-24.04-arm` (NEON), under wasmtime on `wasm32-wasip1` with `simd128`, and repeats each run with `RUSTFLAGS="--cfg tiff_predictor_force_scalar"` as a scalar control. Every vector kernel is also compared bit-for-bit against its scalar counterpart on misaligned subslices with every tail length. The scalar path runs under Miri. The libtiff byte-for-byte oracle is not wired up yet.
+
+## Features and MSRV
+
+* `std` (default): runtime AVX2 detection on x86_64. With `default-features = false` the crate is `#![no_std]` and needs only `alloc`; AVX2 is then used only if the build enables `-C target-feature=+avx2`. NEON (aarch64) and `simd128` (wasm32) are selected at compile time either way.
+* MSRV: Rust 1.88, checked in CI.
+* Every `unsafe` block carries a `// SAFETY:` comment, enforced by `clippy::undocumented_unsafe_blocks`.
 
 ## What this is not
 

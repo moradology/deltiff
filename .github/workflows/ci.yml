@@ -10,22 +10,127 @@ env:
   RUST_MIN_STACK: 8388608
 
 jobs:
-  check:
+  lint:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
-          targets: wasm32-unknown-unknown
+          targets: aarch64-unknown-linux-gnu, wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
       - name: Format
         run: cargo fmt --check
-      - name: Clippy
+      - name: Clippy (x86_64)
         run: cargo clippy --all-targets -- -D warnings
-      - name: Test
+      - name: Clippy (x86_64, no_std)
+        run: cargo clippy --all-targets --no-default-features -- -D warnings
+      - name: Clippy (aarch64 NEON)
+        run: cargo clippy --all-targets --target aarch64-unknown-linux-gnu -- -D warnings
+      - name: Clippy (wasm32 simd128)
+        run: cargo clippy --all-targets --target wasm32-unknown-unknown -- -D warnings
+        env:
+          RUSTFLAGS: -C target-feature=+simd128
+      - name: Package contents
+        run: |
+          cargo package --list --allow-dirty | tee /tmp/pkg.txt
+          ! grep -q '^fuzz/' /tmp/pkg.txt
+
+  # Native execution: AVX2 on x86_64 and NEON on aarch64, each with a forced-scalar control run.
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Report SIMD features
+        run: grep -m1 -oE '\b(avx2|asimd)\b' /proc/cpuinfo || true
+      - name: Test (SIMD)
         run: cargo test
       - name: Doc tests
         run: cargo test --doc
-      - name: Check wasm32
+      - name: Test (no_std build, alloc only)
+        run: cargo test --no-default-features
+      - name: Test (scalar control)
+        run: cargo test
+        env:
+          RUSTFLAGS: --cfg tiff_predictor_force_scalar
+
+  # wasm32: type-check the browser target and execute the test suite under wasmtime,
+  # with simd128 and as a scalar control.
+  wasm:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown, wasm32-wasip1
+      - uses: Swatinem/rust-cache@v2
+      - uses: bytecodealliance/actions/wasmtime/setup@v1
+      - name: Check wasm32-unknown-unknown
         run: cargo check --target wasm32-unknown-unknown
+      - name: Check wasm32-unknown-unknown (no default features)
+        run: cargo check --target wasm32-unknown-unknown --no-default-features
+      - name: Check wasm32-unknown-unknown (simd128)
+        run: cargo check --target wasm32-unknown-unknown
+        env:
+          RUSTFLAGS: -C target-feature=+simd128
+      - name: Test under wasmtime (simd128)
+        run: cargo test --lib --target wasm32-wasip1
+        env:
+          RUSTFLAGS: -C target-feature=+simd128
+          CARGO_TARGET_WASM32_WASIP1_RUNNER: wasmtime
+      - name: Test under wasmtime (scalar control)
+        run: cargo test --lib --target wasm32-wasip1
+        env:
+          CARGO_TARGET_WASM32_WASIP1_RUNNER: wasmtime
+
+  msrv:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.88
+      - uses: Swatinem/rust-cache@v2
+      - name: Test on MSRV (1.88)
+        run: cargo test
+      - name: Check no_std on MSRV
+        run: cargo check --no-default-features
+
+  miri:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@nightly
+        with:
+          components: miri
+      - uses: Swatinem/rust-cache@v2
+      - name: Miri (scalar path)
+        run: cargo miri test --lib
+        env:
+          RUSTFLAGS: --cfg tiff_predictor_force_scalar
+
+  docs:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@nightly
+      - uses: Swatinem/rust-cache@v2
+      - name: Build docs as docs.rs does
+        run: cargo doc --no-deps --all-features
+        env:
+          RUSTDOCFLAGS: --cfg docsrs -D warnings
+
+  semver:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: obi1kenobi/cargo-semver-checks-action@v2
+        with:
+          baseline-rev: ${{ github.event.pull_request.base.sha }}

@@ -41,7 +41,7 @@ impl fmt::Display for Error {
     }
 }
 
-impl std::error::Error for Error {}
+impl core::error::Error for Error {}
 
 /// Convenience alias for `Result<T, tiff_predictor::Error>`.
 pub type Result<T> = core::result::Result<T, Error>;

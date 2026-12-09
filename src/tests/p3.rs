@@ -1,4 +1,4 @@
-use super::bytes;
+use super::{bytes, offsets, thin};
 use crate::predictor3::*;
 use crate::{Error, TileLayout, f16_to_f32, f32_to_f16_bits};
 
@@ -107,6 +107,7 @@ fn known_answer_f64_and_f16() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "exhaustive sweep; too slow under Miri")]
 fn f32_encode_matches_reference_and_decode_roundtrips_bit_exact() {
     for spp in [1usize, 2, 3, 4, 5] {
         for (w, h) in [
@@ -142,6 +143,7 @@ fn f32_encode_matches_reference_and_decode_roundtrips_bit_exact() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "exhaustive sweep; too slow under Miri")]
 fn f64_and_f16_roundtrip_bit_exact_across_shapes() {
     for spp in [1usize, 2, 3, 5] {
         for (w, h) in [(1, 1), (3, 2), (17, 2), (65, 2)] {
@@ -232,6 +234,7 @@ fn in_place_encode_matches_typed_encode_for_every_width() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "exhaustive sweep; too slow under Miri")]
 fn huge_rows_beyond_typical_stack_buffers_roundtrip() {
     for spp in [1usize, 3] {
         let l = TileLayout::new(6000, 2, spp);
@@ -386,7 +389,7 @@ fn scratch_len_matches_row_bytes_and_reports_overflow() {
 fn with_scratch_variants_match_allocating_variants_and_leave_scratch_tail_untouched() {
     const SENTINEL: u8 = 0xA5;
     for spp in [1usize, 3, 4] {
-        for &(w, h) in SHAPES {
+        for (w, h) in thin(SHAPES, 3) {
             let l = TileLayout::new(w, h, spp);
             let n = w * h * spp;
 
@@ -546,14 +549,14 @@ fn allocation_failed_error_displays_requested_size() {
 fn misaligned_byte_buffers_encode_and_decode_identically_with_untouched_margins() {
     const PAD: u8 = 0xC7;
     for spp in [1usize, 3, 4] {
-        for &(w, h) in SHAPES {
+        for (w, h) in thin(SHAPES, 4) {
             let l = TileLayout::new(w, h, spp);
             let n = w * h * spp;
             let src = f32_tile(n, (w + 3 * h + 11 * spp) as u64);
             let le: Vec<[u8; 4]> = src.iter().map(|v| v.to_le_bytes()).collect();
             let want = ref_encode(&le, l);
             let len = n * 4;
-            for off in 0..32usize {
+            for off in offsets() {
                 let mut backing = vec![PAD; off + len + 17];
                 let region = &mut backing[off..off + len];
                 encode_f32(&src, l, region).unwrap();
@@ -586,7 +589,7 @@ fn misaligned_byte_buffers_encode_and_decode_identically_with_untouched_margins(
 #[test]
 fn misaligned_typed_destinations_and_oversized_buffers_leave_tails_untouched() {
     for spp in [1usize, 3] {
-        for &(w, h) in SHAPES {
+        for (w, h) in thin(SHAPES, 3) {
             let l = TileLayout::new(w, h, spp);
             let n = w * h * spp;
             let src = f32_tile(n, (w * h + spp) as u64);
