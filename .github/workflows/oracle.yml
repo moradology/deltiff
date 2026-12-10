@@ -1,0 +1,48 @@
+name: Oracle
+
+# Differential oracle against pinned libtiff (both directions). Also a release gate:
+# run on every push/PR and before tagging.
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_MIN_STACK: 8388608
+
+jobs:
+  libtiff:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Read pinned libtiff version
+        id: pin
+        run: echo "version=$(tr -d '[:space:]' < oracle/LIBTIFF_VERSION)" >> "$GITHUB_OUTPUT"
+      - name: Cache libtiff build
+        id: cache
+        uses: actions/cache@v4
+        with:
+          path: ~/libtiff
+          key: libtiff-${{ steps.pin.outputs.version }}-${{ runner.os }}-${{ runner.arch }}
+      - name: Build libtiff ${{ steps.pin.outputs.version }}
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y zlib1g-dev
+          curl -fsSL --retry 5 --retry-all-errors -O "https://download.osgeo.org/libtiff/tiff-${{ steps.pin.outputs.version }}.tar.gz"
+          tar xzf tiff-*.tar.gz
+          cd "tiff-${{ steps.pin.outputs.version }}"
+          ./configure --prefix="$HOME/libtiff" --disable-static --disable-docs \
+            --disable-jpeg --disable-lzma --disable-zstd --disable-webp --disable-lerc --disable-jbig
+          make -j"$(nproc)"
+          make install
+      - name: Install zlib headers
+        run: sudo apt-get install -y zlib1g-dev
+      - name: Differential oracle
+        run: LIBTIFF_PREFIX="$HOME/libtiff" oracle/run.sh
