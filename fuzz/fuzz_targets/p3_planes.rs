@@ -12,7 +12,7 @@
 use arbitrary::Arbitrary;
 use libfuzzer_sys::fuzz_target;
 use tiff_predictor::predictor3::{self, FloatSample};
-use tiff_predictor::{Error, FloatWidth, Layout};
+use tiff_predictor::{ByteOrder, Error, FloatWidth, Layout};
 
 const PAD: u8 = 0x6B;
 
@@ -143,8 +143,24 @@ fn check_type<T: Sample>(data: &[u8], l: Layout, off: usize, need: usize, len: u
             predictor3::decode_to_planar_in_place(&mut ip[off..off + len], l, &mut dst).is_err()
         );
         assert!(
-            predictor3::encode_chunky_in_place(&mut ip[off..off + len], l, T::WIDTH, &mut scratch)
-                .is_err()
+            predictor3::encode_chunky_in_place(
+                &mut ip[off..off + len],
+                l,
+                T::WIDTH,
+                ByteOrder::Little,
+                &mut scratch
+            )
+            .is_err()
+        );
+        assert!(
+            predictor3::decode_chunky_in_place(
+                &mut ip[off..off + len],
+                l,
+                T::WIDTH,
+                ByteOrder::Big,
+                &mut scratch
+            )
+            .is_err()
         );
         assert_eq!(ip, backing);
         assert!(dst.iter().all(|v| v.to_le() == sentinel.to_le()));
@@ -202,8 +218,16 @@ fn check_type<T: Sample>(data: &[u8], l: Layout, off: usize, need: usize, len: u
     );
 
     let mut ch = vec![PAD; off + len + 16];
-    ch[off..off + need].copy_from_slice(&chunky(&samples, l, b));
-    predictor3::encode_chunky_in_place(&mut ch[off..off + len], l, T::WIDTH, &mut scratch).unwrap();
+    let chunky_orig = chunky(&samples, l, b);
+    ch[off..off + need].copy_from_slice(&chunky_orig);
+    predictor3::encode_chunky_in_place(
+        &mut ch[off..off + len],
+        l,
+        T::WIDTH,
+        ByteOrder::Little,
+        &mut scratch,
+    )
+    .unwrap();
     assert_eq!(
         &ch[off..off + need],
         &want_enc[..],
@@ -216,6 +240,33 @@ fn check_type<T: Sample>(data: &[u8], l: Layout, off: usize, need: usize, len: u
     assert!(
         ch[off + need..off + len].iter().all(|&b| b == PAD),
         "encode_chunky_in_place touched tail"
+    );
+    assert!(
+        scratch[row..].iter().all(|&b| b == PAD),
+        "scratch tail touched"
+    );
+
+    // Chunky decode round-trip (LE).
+    predictor3::decode_chunky_in_place(
+        &mut ch[off..off + len],
+        l,
+        T::WIDTH,
+        ByteOrder::Little,
+        &mut scratch,
+    )
+    .unwrap();
+    assert_eq!(
+        &ch[off..off + need],
+        &chunky_orig[..],
+        "decode_chunky_in_place"
+    );
+    assert!(
+        ch[..off].iter().chain(&ch[off + len..]).all(|&b| b == PAD),
+        "decode_chunky_in_place padding modified"
+    );
+    assert!(
+        ch[off + need..off + len].iter().all(|&b| b == PAD),
+        "decode_chunky_in_place touched tail"
     );
     assert!(
         scratch[row..].iter().all(|&b| b == PAD),
@@ -260,7 +311,24 @@ fuzz_target!(|inp: Input| {
                 .is_err()
         );
         assert!(
-            predictor3::encode_chunky_in_place(&mut tiny.clone(), l, width, &mut scratch).is_err()
+            predictor3::encode_chunky_in_place(
+                &mut tiny.clone(),
+                l,
+                width,
+                ByteOrder::Little,
+                &mut scratch
+            )
+            .is_err()
+        );
+        assert!(
+            predictor3::decode_chunky_in_place(
+                &mut tiny.clone(),
+                l,
+                width,
+                ByteOrder::Big,
+                &mut scratch
+            )
+            .is_err()
         );
         return;
     }
@@ -278,7 +346,7 @@ fuzz_target!(|inp: Input| {
         spp,
     )
     .unwrap();
-    let need = l.byte_len(width.into());
+    let need = l.byte_len(width);
     let len = match inp.len {
         Len::Exact => need,
         Len::OneShort => need.saturating_sub(1),

@@ -8,9 +8,9 @@
 //! | item | what |
 //! |------|------|
 //! | [`predictor2`] | whole-tile and row-wise in-place decode/encode of horizontal differencing (`RowCodec` for hoisted SIMD dispatch) |
-//! | [`predictor3`] | whole-tile and row-wise floating-point predictor decode to band-planar `f32`/`f64`/binary16 and encode from them (`RowCodec`) |
-//! | [`shuffle`]    | `N`-byte plane shuffle and unshuffle (vector kernels for 2/4/8) |
-//! | [`Layout`], [`SampleWidth`], [`FloatWidth`], [`ByteOrder`] | validated tile/strip/scanline geometry and sample formats |
+//! | [`predictor3`] | whole-tile and row-wise floating-point predictor decode/encode: band-planar `f32`/`f64`/binary16 (`RowCodec`) or raw chunky bytes (`ChunkyRowCodec`) |
+//! | [`shuffle`]    | `N`-byte plane and flat-buffer shuffle/unshuffle (AVX2 / NEON / wasm128 / L1-tiled kernels, hoisted `Codec`) |
+//! | [`Layout`], [`TileDims`], [`SampleWidth`], [`FloatWidth`], [`ByteOrder`] | validated tile/strip/scanline geometry and sample formats |
 //! | [`f16_to_f32`], [`f32_to_f16_bits`] | IEEE binary16 conversion helpers |
 //!
 //! # Quickstart
@@ -19,13 +19,13 @@
 //! use tiff_predictor::{predictor3, FloatWidth, Layout};
 //!
 //! // A 4x2 single-band f32 tile.
-//! let layout = Layout::new(4, 2, 1)?;
+//! let layout = Layout::planar(4, 2)?;
 //! let pixels: Vec<f32> = (0..8).map(|i| i as f32 * 0.5 - 1.0).collect();
 //! // One scanline of scratch, reusable across tiles of the same width and band count.
 //! let mut scratch = vec![0u8; predictor3::scratch_len(layout, FloatWidth::F32)];
 //!
 //! // Encode to the bytes a Predictor-3 TIFF tile stores (before compression)...
-//! let mut tile = vec![0u8; 4 * 2 * 4];
+//! let mut tile = vec![0u8; layout.byte_len(FloatWidth::F32)];
 //! predictor3::encode_from_planar(&pixels, layout, &mut tile, &mut scratch)?;
 //!
 //! // ...and decode them back.
@@ -48,7 +48,6 @@
 //! kernel is tested bit-for-bit against its scalar counterpart, including misaligned subslices.
 
 #![cfg_attr(not(any(feature = "std", test)), no_std)]
-#![cfg_attr(docsrs, feature(doc_cfg))]
 
 mod error;
 mod half;
@@ -59,9 +58,9 @@ mod rows;
 pub mod shuffle;
 mod simd;
 
-pub use error::{Error, Result};
+pub use error::{BufferRole, Error, Result};
 pub use half::{f16_to_f32, f32_to_f16_bits};
-pub use layout::{ByteOrder, FloatWidth, Layout, SampleWidth};
+pub use layout::{ByteOrder, FloatWidth, Layout, SampleWidth, TileDims};
 
 #[cfg(test)]
 mod tests;

@@ -9,7 +9,7 @@
 
 use arbitrary::Arbitrary;
 use libfuzzer_sys::fuzz_target;
-use tiff_predictor::{ByteOrder, Error, Layout, SampleWidth, predictor2};
+use tiff_predictor::{BufferRole, ByteOrder, Error, Layout, SampleWidth, predictor2};
 
 const PAD: u8 = 0xA5;
 
@@ -122,6 +122,7 @@ fuzz_target!(|inp: Input| {
         buf.truncate(4096);
         let keep = buf.clone();
         let too_small = Err(Error::BufferTooSmall {
+            buffer: BufferRole::InPlace,
             needed: l.byte_len(sw),
             got: buf.len(),
         });

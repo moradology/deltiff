@@ -438,7 +438,7 @@ unsafe fn diff_bytes_from_avx2_tail(src: &[u8], dst: &mut [u8], stride: usize, i
 /// required instruction set is present (AVX2 on `x86_64`, NEON on `aarch64`, `simd128` on
 /// `wasm32`) and the scalar-only override is not set. Every `unsafe` kernel call that needs
 /// that feature is gated on holding a token, so the check cannot be forgotten or faked.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct SimdToken(());
 
 impl SimdToken {

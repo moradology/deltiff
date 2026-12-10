@@ -2,7 +2,7 @@ use super::{bytes, offsets, thin};
 use crate::predictor2::{
     RowCodec, decode_in_place, decode_row_in_place, encode_in_place, encode_row_in_place,
 };
-use crate::{ByteOrder, Error, Layout, SampleWidth};
+use crate::{BufferRole, ByteOrder, Error, FloatWidth, Layout, SampleWidth, TileDims};
 
 const ORDERS: [ByteOrder; 2] = [ByteOrder::Little, ByteOrder::Big];
 const WIDTHS: [SampleWidth; 4] = [
@@ -176,11 +176,19 @@ fn zero_dimensions_are_noops_and_short_buffers_are_reported() {
     let mut buf = [0u8; 8];
     assert_eq!(
         decode_in_place(&mut buf, lay(4, 1, 3), SampleWidth::One, ByteOrder::Little),
-        Err(Error::BufferTooSmall { needed: 12, got: 8 })
+        Err(Error::BufferTooSmall {
+            buffer: BufferRole::InPlace,
+            needed: 12,
+            got: 8,
+        })
     );
     assert_eq!(
         encode_in_place(&mut buf, lay(4, 1, 1), SampleWidth::Four, ByteOrder::Big),
-        Err(Error::BufferTooSmall { needed: 16, got: 8 })
+        Err(Error::BufferTooSmall {
+            buffer: BufferRole::InPlace,
+            needed: 16,
+            got: 8,
+        })
     );
 }
 
@@ -196,6 +204,7 @@ fn hostile_short_buffers_return_err_without_panicking_or_writing() {
                     let keep = buf.clone();
                     let l = lay(w, h, spp);
                     let err = Err(Error::BufferTooSmall {
+                        buffer: BufferRole::InPlace,
                         needed: need,
                         got: len,
                     });
@@ -242,48 +251,156 @@ fn layout_accessors_report_sizes() {
     assert_eq!(l.sample_count(), 24);
     assert_eq!(l.row_bytes(SampleWidth::Two), 16);
     assert_eq!(l.byte_len(SampleWidth::Four), 96);
+    assert_eq!(l.row_bytes(FloatWidth::F16), 16);
+    assert_eq!(l.byte_len(FloatWidth::F32), 96);
+    assert_eq!(l.byte_len(FloatWidth::F64), 192);
     assert_eq!(lay(9, 0, 3).row_bytes(SampleWidth::Eight), 9 * 3 * 8);
     assert_eq!(lay(9, 0, 3).byte_len(SampleWidth::Eight), 0);
+    assert_eq!(l.to_string(), "4x3x2");
+
+    // Self-documenting constructors: Layout::planar and TileDims
+    let planar = Layout::planar(16, 8).unwrap();
+    assert_eq!(planar, Layout::new(16, 8, 1).unwrap());
+    let dims = TileDims {
+        width: 4,
+        height: 3,
+        samples_per_pixel: 2,
+    };
+    assert_eq!(Layout::from_dims(dims).unwrap(), l);
+    assert_eq!(Layout::try_from(dims).unwrap(), l);
+    assert_eq!(dims.into_layout().unwrap(), l);
+    assert_eq!(TileDims::from(l), dims);
+    assert_eq!(
+        Layout::from_dims(TileDims {
+            width: 4,
+            height: 3,
+            samples_per_pixel: 0,
+        }),
+        Err(Error::ZeroSamplesPerPixel)
+    );
 }
 
 #[test]
-fn sample_width_conversions_are_closed() {
+fn sample_width_conversions_and_standard_traits() {
     for n in 0..=16usize {
         let w = SampleWidth::from_bytes(n);
         assert_eq!(w.is_some(), matches!(n, 1 | 2 | 4 | 8), "n={n}");
+        assert_eq!(
+            SampleWidth::try_from(n),
+            w.ok_or(Error::InvalidSampleWidth { got: n })
+        );
         if let Some(w) = w {
             assert_eq!(w.bytes(), n);
         }
-        let f = crate::FloatWidth::from_bytes(n);
+        let f = FloatWidth::from_bytes(n);
         assert_eq!(f.is_some(), matches!(n, 2 | 4 | 8), "n={n}");
+        assert_eq!(
+            FloatWidth::try_from(n),
+            f.ok_or(Error::InvalidFloatWidth { got: n })
+        );
         if let Some(f) = f {
             assert_eq!(f.bytes(), n);
-            assert_eq!(SampleWidth::from(f).bytes(), n);
+            let sw = SampleWidth::from(f);
+            assert_eq!(sw.bytes(), n);
+            assert_eq!(FloatWidth::try_from(sw), Ok(f));
         }
     }
+    assert_eq!(
+        FloatWidth::try_from(SampleWidth::One),
+        Err(Error::InvalidFloatWidth { got: 1 })
+    );
+
+    // Ordering
+    assert!(SampleWidth::One < SampleWidth::Two);
+    assert!(SampleWidth::Two < SampleWidth::Four);
+    assert!(SampleWidth::Four < SampleWidth::Eight);
+    assert!(FloatWidth::F16 < FloatWidth::F32);
+    assert!(FloatWidth::F32 < FloatWidth::F64);
+
+    // Display & ByteOrder::NATIVE
+    assert_eq!(SampleWidth::One.to_string(), "1-byte");
+    assert_eq!(SampleWidth::Two.to_string(), "2-byte");
+    assert_eq!(SampleWidth::Four.to_string(), "4-byte");
+    assert_eq!(SampleWidth::Eight.to_string(), "8-byte");
+    assert_eq!(FloatWidth::F16.to_string(), "f16");
+    assert_eq!(FloatWidth::F32.to_string(), "f32");
+    assert_eq!(FloatWidth::F64.to_string(), "f64");
+    assert_eq!(ByteOrder::Little.to_string(), "little-endian");
+    assert_eq!(ByteOrder::Big.to_string(), "big-endian");
+    #[cfg(target_endian = "little")]
+    assert_eq!(ByteOrder::NATIVE, ByteOrder::Little);
+    #[cfg(target_endian = "big")]
+    assert_eq!(ByteOrder::NATIVE, ByteOrder::Big);
 }
 
 #[test]
-fn errors_display_their_condition() {
-    assert_eq!(
-        Error::BufferTooSmall { needed: 12, got: 8 }.to_string(),
-        "buffer too small: needed 12, got 8"
-    );
-    assert_eq!(
+fn errors_display_their_condition_and_hash() {
+    use std::collections::HashSet;
+
+    let errs = [
+        Error::BufferTooSmall {
+            buffer: BufferRole::Input,
+            needed: 12,
+            got: 8,
+        },
+        Error::BufferTooSmall {
+            buffer: BufferRole::Output,
+            needed: 12,
+            got: 8,
+        },
+        Error::BufferTooSmall {
+            buffer: BufferRole::InPlace,
+            needed: 12,
+            got: 8,
+        },
+        Error::BufferTooSmall {
+            buffer: BufferRole::Scratch,
+            needed: 12,
+            got: 8,
+        },
         Error::LengthMismatch {
             expected: 6,
-            got: 7
-        }
-        .to_string(),
+            got: 7,
+        },
+        Error::ZeroSamplesPerPixel,
+        Error::LayoutOverflow,
+        Error::ZeroElementSize,
+        Error::InvalidSampleWidth { got: 3 },
+        Error::InvalidFloatWidth { got: 1 },
+    ];
+    let set: HashSet<Error> = errs.into_iter().collect();
+    assert_eq!(set.len(), errs.len());
+
+    assert_eq!(
+        errs[0].to_string(),
+        "input buffer too small: needed 12, got 8"
+    );
+    assert_eq!(
+        errs[1].to_string(),
+        "output buffer too small: needed 12, got 8"
+    );
+    assert_eq!(
+        errs[2].to_string(),
+        "in-place buffer too small: needed 12, got 8"
+    );
+    assert_eq!(
+        errs[3].to_string(),
+        "scratch buffer too small: needed 12, got 8"
+    );
+    assert_eq!(
+        errs[4].to_string(),
         "buffer length mismatch: expected 6, got 7"
     );
+    assert_eq!(errs[5].to_string(), "samples_per_pixel must be at least 1");
+    assert_eq!(errs[6].to_string(), "layout size overflows usize");
+    assert_eq!(errs[7].to_string(), "element size must be at least 1");
     assert_eq!(
-        Error::ZeroSamplesPerPixel.to_string(),
-        "samples_per_pixel must be at least 1"
+        errs[8].to_string(),
+        "invalid sample width: 3 bytes (expected 1, 2, 4, or 8)"
     );
     assert_eq!(
-        Error::LayoutOverflow.to_string(),
-        "layout size overflows usize"
+        errs[9].to_string(),
+        "invalid float width: 1 bytes (expected 2, 4, or 8)"
     );
 }
 
@@ -340,8 +457,9 @@ fn extreme_dimensions_with_tiny_buffers_are_rejected() {
             assert_eq!(
                 decode_in_place(&mut buf, l, sw, ByteOrder::Little),
                 Err(Error::BufferTooSmall {
+                    buffer: BufferRole::InPlace,
                     needed: l.byte_len(sw),
-                    got: 64
+                    got: 64,
                 })
             );
             assert!(encode_in_place(&mut buf, l, sw, ByteOrder::Big).is_err());
@@ -422,6 +540,7 @@ fn row_wise_rejects_short_buffers_without_mutating() {
     let rb = l.row_bytes(SampleWidth::Two);
     let mut short = vec![0x5Au8; rb - 1];
     let err = Err(Error::BufferTooSmall {
+        buffer: BufferRole::InPlace,
         needed: rb,
         got: rb - 1,
     });

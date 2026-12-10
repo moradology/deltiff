@@ -89,7 +89,31 @@ fn gib_per_sec(bytes: usize, dt: Duration) -> f64 {
 }
 
 /// Target cold batch size (48 MiB — exceeds L1 and Apple Silicon 16 MiB L2).
+/// Under `cargo test --all-targets` (`cfg(test)`), use a small smoke size so parity and
+/// zero-allocation assertions complete quickly in debug builds.
+#[cfg(not(test))]
 const BATCH_TARGET_BYTES: usize = 48 * 1024 * 1024;
+#[cfg(test)]
+const BATCH_TARGET_BYTES: usize = 64 * 1024;
+
+#[cfg(not(test))]
+const BATCH_ROUNDS: usize = 5;
+#[cfg(test)]
+const BATCH_ROUNDS: usize = 1;
+
+#[cfg(not(test))]
+const KERNEL_ROUNDS: usize = 7;
+#[cfg(test)]
+const KERNEL_ROUNDS: usize = 1;
+
+#[cfg(not(test))]
+const BATCH_MIN_TILES: usize = 4;
+#[cfg(test)]
+const BATCH_MIN_TILES: usize = 1;
+
+const fn bench_iters(n: usize) -> usize {
+    if cfg!(test) { 1 } else { n }
+}
 
 // ---------------------------------------------------------------------------
 // Deterministic synthetic data generators
@@ -266,7 +290,7 @@ impl ScanAcc {
 fn bench_p2_cold_batch(label: &str, w: usize, h: usize, spp: usize, sw: SampleWidth) {
     let layout = Layout::new(w, h, spp).unwrap();
     let tile_bytes = layout.byte_len(sw);
-    let n_tiles = (BATCH_TARGET_BYTES / tile_bytes).max(4);
+    let n_tiles = (BATCH_TARGET_BYTES / tile_bytes).max(BATCH_MIN_TILES);
     let batch_bytes = tile_bytes * n_tiles;
 
     let mut encoded_tile = gen_u8_tile(tile_bytes, (w * 31 + h * 7 + spp) as u64);
@@ -302,7 +326,7 @@ fn bench_p2_cold_batch(label: &str, w: usize, h: usize, spp: usize, sw: SampleWi
 
     // Two-pass: decode whole tile, then scan whole tile (input reset outside timer)
     let dt_two = measure_with_setup(
-        5,
+        BATCH_ROUNDS,
         &mut work_batch,
         |wb| wb.copy_from_slice(&encoded_batch),
         |wb| {
@@ -322,7 +346,7 @@ fn bench_p2_cold_batch(label: &str, w: usize, h: usize, spp: usize, sw: SampleWi
     // L1-fused: decode 1 row, immediately scan while hot in L1 (input reset outside timer)
     let rb = codec.row_bytes();
     let dt_fused = measure_with_setup(
-        5,
+        BATCH_ROUNDS,
         &mut work_batch,
         |wb| wb.copy_from_slice(&encoded_batch),
         |wb| {
@@ -354,8 +378,8 @@ fn bench_p2_cold_batch(label: &str, w: usize, h: usize, spp: usize, sw: SampleWi
 
 fn bench_p3_f32_cold_batch(label: &str, w: usize, h: usize, spp: usize) {
     let layout = Layout::new(w, h, spp).unwrap();
-    let tile_bytes = layout.byte_len(FloatWidth::F32.into());
-    let n_tiles = (BATCH_TARGET_BYTES / tile_bytes).max(4);
+    let tile_bytes = layout.byte_len(FloatWidth::F32);
+    let n_tiles = (BATCH_TARGET_BYTES / tile_bytes).max(BATCH_MIN_TILES);
     let batch_bytes = tile_bytes * n_tiles;
 
     let pixels = gen_f32_tile(layout.sample_count(), (w * 19 + h * 11 + spp) as u64);
@@ -386,7 +410,7 @@ fn bench_p3_f32_cold_batch(label: &str, w: usize, h: usize, spp: usize) {
     let encoded_batch = make_batch(&encoded_tile, n_tiles);
 
     // Two-pass: decode each tile into whole-tile `tile_dst`, then scan `tile_dst`
-    let dt_two = measure_zero_alloc(5, || {
+    let dt_two = measure_zero_alloc(BATCH_ROUNDS, || {
         let mut st = ScanAcc::new();
         for tile in encoded_batch.chunks_exact(tile_bytes) {
             predictor3::decode_to_planar(tile, layout, &mut tile_dst, &mut scratch).unwrap();
@@ -396,7 +420,7 @@ fn bench_p3_f32_cold_batch(label: &str, w: usize, h: usize, spp: usize) {
     });
 
     // L1-fused: decode each scanline into L1 `row_dst`, scan immediately
-    let dt_fused = measure_zero_alloc(5, || {
+    let dt_fused = measure_zero_alloc(BATCH_ROUNDS, || {
         let mut st = ScanAcc::new();
         for tile in encoded_batch.chunks_exact(tile_bytes) {
             for row in tile.chunks_exact(rb) {
@@ -422,8 +446,8 @@ fn bench_p3_f32_cold_batch(label: &str, w: usize, h: usize, spp: usize) {
 
 fn bench_p3_f64_cold_batch(label: &str, w: usize, h: usize, spp: usize) {
     let layout = Layout::new(w, h, spp).unwrap();
-    let tile_bytes = layout.byte_len(FloatWidth::F64.into());
-    let n_tiles = (BATCH_TARGET_BYTES / tile_bytes).max(4);
+    let tile_bytes = layout.byte_len(FloatWidth::F64);
+    let n_tiles = (BATCH_TARGET_BYTES / tile_bytes).max(BATCH_MIN_TILES);
     let batch_bytes = tile_bytes * n_tiles;
 
     let pixels = gen_f64_tile(layout.sample_count(), (w * 23 + h * 13 + spp) as u64);
@@ -453,7 +477,7 @@ fn bench_p3_f64_cold_batch(label: &str, w: usize, h: usize, spp: usize) {
 
     let encoded_batch = make_batch(&encoded_tile, n_tiles);
 
-    let dt_two = measure_zero_alloc(5, || {
+    let dt_two = measure_zero_alloc(BATCH_ROUNDS, || {
         let mut st = ScanAcc::new();
         for tile in encoded_batch.chunks_exact(tile_bytes) {
             predictor3::decode_to_planar(tile, layout, &mut tile_dst, &mut scratch).unwrap();
@@ -462,7 +486,7 @@ fn bench_p3_f64_cold_batch(label: &str, w: usize, h: usize, spp: usize) {
         st.digest()
     });
 
-    let dt_fused = measure_zero_alloc(5, || {
+    let dt_fused = measure_zero_alloc(BATCH_ROUNDS, || {
         let mut st = ScanAcc::new();
         for tile in encoded_batch.chunks_exact(tile_bytes) {
             for row in tile.chunks_exact(rb) {
@@ -508,7 +532,7 @@ fn bench_row_codec_vs_whole_tile() {
     ] {
         let layout = Layout::new(512, 512, spp).unwrap();
         let tile_bytes = layout.byte_len(sw);
-        let n_tiles = (16 * 1024 * 1024 / tile_bytes).max(4);
+        let n_tiles = (BATCH_TARGET_BYTES / 3 / tile_bytes).max(BATCH_MIN_TILES);
         let batch_bytes = tile_bytes * n_tiles;
         let mut enc_tile = gen_u8_tile(tile_bytes, 77);
         predictor2::encode_in_place(&mut enc_tile, layout, sw, ByteOrder::Little).unwrap();
@@ -516,7 +540,7 @@ fn bench_row_codec_vs_whole_tile() {
         let mut work = vec![0u8; batch_bytes];
 
         let dt_tile = measure_with_setup(
-            5,
+            BATCH_ROUNDS,
             &mut work,
             |w| w.copy_from_slice(&enc_batch),
             |w| {
@@ -529,7 +553,7 @@ fn bench_row_codec_vs_whole_tile() {
         let codec = predictor2::RowCodec::new(layout, sw, ByteOrder::Little);
         let rb = codec.row_bytes();
         let dt_row = measure_with_setup(
-            5,
+            BATCH_ROUNDS,
             &mut work,
             |w| w.copy_from_slice(&enc_batch),
             |w| {
@@ -554,7 +578,7 @@ fn bench_row_codec_vs_whole_tile() {
     // P3 f32 1b and f64 1b
     {
         let layout = Layout::new(512, 512, 1).unwrap();
-        let tile_bytes = layout.byte_len(FloatWidth::F32.into());
+        let tile_bytes = layout.byte_len(FloatWidth::F32);
         let pixels = gen_f32_tile(layout.sample_count(), 55);
         let mut enc = vec![0u8; tile_bytes];
         let mut scratch = vec![0u8; predictor3::scratch_len(layout, FloatWidth::F32)];
@@ -563,15 +587,15 @@ fn bench_row_codec_vs_whole_tile() {
         let codec = predictor3::RowCodec::new(layout);
         let rb = codec.row_bytes(FloatWidth::F32);
         let spr = codec.samples_per_row();
-        let iters = 32;
+        let iters = bench_iters(32);
 
-        let dt_tile = measure_zero_alloc(7, || {
+        let dt_tile = measure_zero_alloc(KERNEL_ROUNDS, || {
             for _ in 0..iters {
                 predictor3::decode_to_planar(&enc, layout, &mut tile_dst, &mut scratch).unwrap();
             }
             tile_dst[0].to_bits() as u64
         });
-        let dt_row = measure_zero_alloc(7, || {
+        let dt_row = measure_zero_alloc(KERNEL_ROUNDS, || {
             for _ in 0..iters {
                 for (src_row, dst_row) in enc.chunks_exact(rb).zip(tile_dst.chunks_exact_mut(spr)) {
                     codec
@@ -593,7 +617,7 @@ fn bench_row_codec_vs_whole_tile() {
     }
     {
         let layout = Layout::new(512, 512, 1).unwrap();
-        let tile_bytes = layout.byte_len(FloatWidth::F64.into());
+        let tile_bytes = layout.byte_len(FloatWidth::F64);
         let pixels = gen_f64_tile(layout.sample_count(), 66);
         let mut enc = vec![0u8; tile_bytes];
         let mut scratch = vec![0u8; predictor3::scratch_len(layout, FloatWidth::F64)];
@@ -602,15 +626,15 @@ fn bench_row_codec_vs_whole_tile() {
         let codec = predictor3::RowCodec::new(layout);
         let rb = codec.row_bytes(FloatWidth::F64);
         let spr = codec.samples_per_row();
-        let iters = 16;
+        let iters = bench_iters(16);
 
-        let dt_tile = measure_zero_alloc(7, || {
+        let dt_tile = measure_zero_alloc(KERNEL_ROUNDS, || {
             for _ in 0..iters {
                 predictor3::decode_to_planar(&enc, layout, &mut tile_dst, &mut scratch).unwrap();
             }
             tile_dst[0].to_bits()
         });
-        let dt_row = measure_zero_alloc(7, || {
+        let dt_row = measure_zero_alloc(KERNEL_ROUNDS, || {
             for _ in 0..iters {
                 for (src_row, dst_row) in enc.chunks_exact(rb).zip(tile_dst.chunks_exact_mut(spr)) {
                     codec
@@ -655,14 +679,14 @@ fn bench_raw_row_kernels() {
         let codec = predictor2::RowCodec::new(layout, sw, ByteOrder::Little);
         let rb = codec.row_bytes();
         let mut row = gen_u8_tile(rb, 42);
-        let iters = 4096;
-        let dt_dec = measure_zero_alloc(7, || {
+        let iters = bench_iters(4096);
+        let dt_dec = measure_zero_alloc(KERNEL_ROUNDS, || {
             for _ in 0..iters {
                 codec.decode_row_in_place(&mut row).unwrap();
             }
             u64::from(row[rb - 1])
         });
-        let dt_enc = measure_zero_alloc(7, || {
+        let dt_enc = measure_zero_alloc(KERNEL_ROUNDS, || {
             for _ in 0..iters {
                 codec.encode_row_in_place(&mut row).unwrap();
             }
@@ -690,8 +714,8 @@ fn bench_raw_row_kernels() {
         codec
             .encode_row_from_planar(&src_vals, &mut enc_row, &mut scratch)
             .unwrap();
-        let iters = 2048;
-        let dt_dec = measure_zero_alloc(7, || {
+        let iters = bench_iters(2048);
+        let dt_dec = measure_zero_alloc(KERNEL_ROUNDS, || {
             for _ in 0..iters {
                 codec
                     .decode_row_to_planar(&enc_row, &mut dec_vals, &mut scratch)
@@ -699,7 +723,7 @@ fn bench_raw_row_kernels() {
             }
             dec_vals[0].to_bits() as u64
         });
-        let dt_enc = measure_zero_alloc(7, || {
+        let dt_enc = measure_zero_alloc(KERNEL_ROUNDS, || {
             for _ in 0..iters {
                 codec
                     .encode_row_from_planar(&src_vals, &mut enc_row, &mut scratch)
@@ -725,8 +749,8 @@ fn bench_raw_row_kernels() {
         codec
             .encode_row_from_planar(&src_vals, &mut enc_row, &mut scratch)
             .unwrap();
-        let iters = 2048;
-        let dt_dec = measure_zero_alloc(7, || {
+        let iters = bench_iters(2048);
+        let dt_dec = measure_zero_alloc(KERNEL_ROUNDS, || {
             for _ in 0..iters {
                 codec
                     .decode_row_to_planar(&enc_row, &mut dec_vals, &mut scratch)
@@ -734,7 +758,7 @@ fn bench_raw_row_kernels() {
             }
             dec_vals[0].to_bits()
         });
-        let dt_enc = measure_zero_alloc(7, || {
+        let dt_enc = measure_zero_alloc(KERNEL_ROUNDS, || {
             for _ in 0..iters {
                 codec
                     .encode_row_from_planar(&src_vals, &mut enc_row, &mut scratch)
@@ -760,8 +784,8 @@ fn bench_raw_row_kernels() {
         codec
             .encode_row_from_planar(&src_vals, &mut enc_row, &mut scratch)
             .unwrap();
-        let iters = 4096;
-        let dt_dec = measure_zero_alloc(7, || {
+        let iters = bench_iters(4096);
+        let dt_dec = measure_zero_alloc(KERNEL_ROUNDS, || {
             for _ in 0..iters {
                 codec
                     .decode_row_to_planar(&enc_row, &mut dec_vals, &mut scratch)
@@ -769,7 +793,7 @@ fn bench_raw_row_kernels() {
             }
             u64::from(dec_vals[0])
         });
-        let dt_enc = measure_zero_alloc(7, || {
+        let dt_enc = measure_zero_alloc(KERNEL_ROUNDS, || {
             for _ in 0..iters {
                 codec
                     .encode_row_from_planar(&src_vals, &mut enc_row, &mut scratch)

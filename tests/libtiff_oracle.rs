@@ -1,4 +1,4 @@
-//! Differential oracle against libtiff (issue #4). See `oracle/README.md`.
+//! Differential oracle against libtiff. See `oracle/README.md`.
 //!
 //! Skipped unless `TIFF_PREDICTOR_LIBTIFF_ORACLE` names the compiled `oracle/libtiff_oracle.c`
 //! helper, so plain `cargo test` needs neither libtiff nor a C compiler. `oracle/run.sh` builds
@@ -130,7 +130,8 @@ elem!(u16, 0);
 elem!(f32, 0.0);
 elem!(f64, 0.0);
 
-/// Predictor-3 decode of one strip into chunky little-endian bytes (via both decode entry points).
+/// Predictor-3 decode of one strip into chunky little-endian bytes (via planar and chunky entry
+/// points, including big-endian chunky decode).
 fn p3_decode<T: Elem>(strip: &[u8], l: Layout, w: FloatWidth) -> Vec<u8> {
     let n = l.sample_count();
     let mut scratch = vec![0u8; predictor3::scratch_len(l, w)];
@@ -147,14 +148,30 @@ fn p3_decode<T: Elem>(strip: &[u8], l: Layout, w: FloatWidth) -> Vec<u8> {
             planar[b * pixels + i].put_le(&mut out);
         }
     }
+    let mut chunky_le = strip.to_vec();
+    predictor3::decode_chunky_in_place(&mut chunky_le, l, w, ByteOrder::Little, &mut scratch)
+        .unwrap();
+    assert_eq!(chunky_le, out, "decode_chunky_in_place LE: {l:?}");
+    let mut chunky_be = strip.to_vec();
+    predictor3::decode_chunky_in_place(&mut chunky_be, l, w, ByteOrder::Big, &mut scratch).unwrap();
+    assert_eq!(
+        chunky_be,
+        swapped(&out, w.bytes()),
+        "decode_chunky_in_place BE: {l:?}"
+    );
     out
 }
 
-/// Predictor-3 encode of one chunky little-endian strip, via both encode entry points.
+/// Predictor-3 encode of one chunky little-endian strip, via planar and chunky (LE + BE) entry
+/// points.
 fn p3_encode<T: Elem>(native: &[u8], l: Layout, w: FloatWidth) -> Vec<u8> {
     let mut scratch = vec![0u8; predictor3::scratch_len(l, w)];
     let mut chunky = native.to_vec();
-    predictor3::encode_chunky_in_place(&mut chunky, l, w, &mut scratch).unwrap();
+    predictor3::encode_chunky_in_place(&mut chunky, l, w, ByteOrder::Little, &mut scratch).unwrap();
+
+    let mut chunky_be = swapped(native, w.bytes());
+    predictor3::encode_chunky_in_place(&mut chunky_be, l, w, ByteOrder::Big, &mut scratch).unwrap();
+    assert_eq!(chunky, chunky_be, "encode_chunky_in_place LE vs BE: {l:?}");
 
     let (pixels, spp) = (l.width() * l.height(), l.samples_per_pixel());
     let vals: Vec<T> = native.chunks_exact(w.bytes()).map(T::from_le).collect();

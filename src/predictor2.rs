@@ -24,7 +24,7 @@
 
 use crate::error::check_len;
 use crate::rows::{SimdToken, decode_row_p2, encode_row_p2};
-use crate::{ByteOrder, Layout, Result, SampleWidth};
+use crate::{BufferRole, ByteOrder, Layout, Result, SampleWidth};
 
 /// Pre-validated, SIMD-dispatched Predictor 2 scanline codec.
 ///
@@ -47,7 +47,7 @@ use crate::{ByteOrder, Layout, Result, SampleWidth};
 /// assert_eq!(tile, [10, 11, 12, 13, 20, 22, 24, 26]);
 /// # Ok::<(), tiff_predictor::Error>(())
 /// ```
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct RowCodec {
     row_bytes: usize,
     spp: usize,
@@ -120,7 +120,7 @@ impl RowCodec {
     /// [`Self::row_bytes`]; `row` is then left unmodified.
     #[inline]
     pub fn decode_row_in_place(&self, row: &mut [u8]) -> Result<()> {
-        check_len(self.row_bytes, row.len())?;
+        check_len(BufferRole::InPlace, self.row_bytes, row.len())?;
         if self.row_bytes > 0 {
             self.decode_row_exact(&mut row[..self.row_bytes]);
         }
@@ -137,7 +137,7 @@ impl RowCodec {
     /// [`Self::row_bytes`]; `row` is then left unmodified.
     #[inline]
     pub fn encode_row_in_place(&self, row: &mut [u8]) -> Result<()> {
-        check_len(self.row_bytes, row.len())?;
+        check_len(BufferRole::InPlace, self.row_bytes, row.len())?;
         if self.row_bytes > 0 {
             self.encode_row_exact(&mut row[..self.row_bytes]);
         }
@@ -155,7 +155,7 @@ fn for_each_row(
     row_fn: impl Fn(&RowCodec, &mut [u8]),
 ) -> Result<()> {
     let total = layout.byte_len(width);
-    check_len(total, buf.len())?;
+    check_len(BufferRole::InPlace, total, buf.len())?;
     if total == 0 {
         return Ok(());
     }
