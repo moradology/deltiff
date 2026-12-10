@@ -184,8 +184,8 @@ impl ScanAcc {
         for chunk in slice.chunks(512) {
             let mut c_valid = 0u32;
             let mut c_sum = 0u32;
-            for c in chunk.chunks_exact(2) {
-                let v = u16::from_le_bytes([c[0], c[1]]);
+            for &c in chunk.as_chunks::<2>().0 {
+                let v = u16::from_le_bytes(c);
                 let ok = v != nodata;
                 c_valid += u32::from(ok);
                 c_sum += if ok { u32::from(v) } else { 0 };
@@ -202,8 +202,8 @@ impl ScanAcc {
         let nd_bits = nodata.to_bits();
         let mut valid = [0u32; 8];
         let mut sums = [0.0f32; 8];
-        let mut chunks = slice.chunks_exact(8);
-        for c in &mut chunks {
+        let (chunks, remainder) = slice.as_chunks::<8>();
+        for c in chunks {
             for k in 0..8 {
                 let v = c[k];
                 let bits = v.to_bits();
@@ -214,7 +214,7 @@ impl ScanAcc {
         }
         let mut v_tot: u64 = valid.iter().map(|&x| u64::from(x)).sum();
         let mut sm: f64 = sums.iter().map(|&x| f64::from(x)).sum();
-        for &v in chunks.remainder() {
+        for &v in remainder {
             let bits = v.to_bits();
             if (bits & 0x7F80_0000) != 0x7F80_0000 && bits != nd_bits {
                 v_tot += 1;
@@ -230,8 +230,8 @@ impl ScanAcc {
         let nd_bits = nodata.to_bits();
         let mut valid = [0u64; 4];
         let mut sums = [0.0f64; 4];
-        let mut chunks = slice.chunks_exact(4);
-        for c in &mut chunks {
+        let (chunks, remainder) = slice.as_chunks::<4>();
+        for c in chunks {
             for k in 0..4 {
                 let v = c[k];
                 let bits = v.to_bits();
@@ -243,7 +243,7 @@ impl ScanAcc {
         }
         let mut v_tot: u64 = valid.iter().sum();
         let mut sm: f64 = sums.iter().sum();
-        for &v in chunks.remainder() {
+        for &v in remainder {
             let bits = v.to_bits();
             if (bits & 0x7FF0_0000_0000_0000) != 0x7FF0_0000_0000_0000 && bits != nd_bits {
                 v_tot += 1;
@@ -562,6 +562,7 @@ fn bench_row_codec_vs_whole_tile() {
         let mut tile_dst = vec![0f32; layout.sample_count()];
         let codec = predictor3::RowCodec::new(layout);
         let rb = codec.row_bytes(FloatWidth::F32);
+        let spr = codec.samples_per_row();
         let iters = 32;
 
         let dt_tile = measure_zero_alloc(7, || {
@@ -572,7 +573,7 @@ fn bench_row_codec_vs_whole_tile() {
         });
         let dt_row = measure_zero_alloc(7, || {
             for _ in 0..iters {
-                for (src_row, dst_row) in enc.chunks_exact(rb).zip(tile_dst.chunks_exact_mut(512)) {
+                for (src_row, dst_row) in enc.chunks_exact(rb).zip(tile_dst.chunks_exact_mut(spr)) {
                     codec
                         .decode_row_to_planar(src_row, dst_row, &mut scratch)
                         .unwrap();
@@ -600,6 +601,7 @@ fn bench_row_codec_vs_whole_tile() {
         let mut tile_dst = vec![0f64; layout.sample_count()];
         let codec = predictor3::RowCodec::new(layout);
         let rb = codec.row_bytes(FloatWidth::F64);
+        let spr = codec.samples_per_row();
         let iters = 16;
 
         let dt_tile = measure_zero_alloc(7, || {
@@ -610,7 +612,7 @@ fn bench_row_codec_vs_whole_tile() {
         });
         let dt_row = measure_zero_alloc(7, || {
             for _ in 0..iters {
-                for (src_row, dst_row) in enc.chunks_exact(rb).zip(tile_dst.chunks_exact_mut(512)) {
+                for (src_row, dst_row) in enc.chunks_exact(rb).zip(tile_dst.chunks_exact_mut(spr)) {
                     codec
                         .decode_row_to_planar(src_row, dst_row, &mut scratch)
                         .unwrap();
