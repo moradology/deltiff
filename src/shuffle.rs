@@ -1,20 +1,40 @@
-//! Byte-plane shuffle / unshuffle for 2-, 4- and 8-byte elements (Blosc / Zarr `shuffle`
-//! style).
+//! Byte-plane shuffle / unshuffle for `N`-byte elements (Blosc / Zarr `shuffle` style).
 //!
 //! *Shuffle* splits `N`-byte elements into `N` planes (plane `k` holds byte `k` of every
 //! element); *unshuffle* interleaves them back. Element byte `k` is the `k`-th byte in memory.
 //!
-//! All functions process `min(...)` over the supplied slice lengths and never panic on short
-//! slices. Vector paths: wasm `simd128` for unshuffle, AVX2 / NEON for [`shuffle_planes_4`];
-//! the remaining paths are portable scalar loops that LLVM auto-vectorizes.
+//! Lengths are checked exactly: every plane must have the same length `count`, and the
+//! interleaved buffer must be exactly `count * N` bytes. A mismatch is reported as
+//! [`Error::LengthMismatch`] before anything is written.
+//!
+//! `N` of 2, 4 and 8 dispatch at compile time to dedicated kernels: wasm `simd128` for
+//! unshuffle and AVX2 / NEON for 4-byte shuffle; the remaining paths are portable scalar loops
+//! that LLVM auto-vectorizes. Any other `N >= 1` uses a generic scalar loop; `N == 0` fails to
+//! compile.
+//!
+//! # Examples
+//! ```
+//! use tiff_predictor::shuffle;
+//!
+//! let src = [1u8, 2, 3, 4, 5, 6];
+//! let (mut p0, mut p1) = ([0u8; 3], [0u8; 3]);
+//! shuffle::shuffle_planes(&src, [&mut p0, &mut p1])?;
+//! assert_eq!((p0, p1), ([1, 3, 5], [2, 4, 6]));
+//!
+//! let mut back = [0u8; 6];
+//! shuffle::unshuffle_planes([&p0, &p1], &mut back)?;
+//! assert_eq!(back, src);
+//! # Ok::<(), tiff_predictor::Error>(())
+//! ```
 
 use crate::rows::{SimdToken, shuffle4_msb_first};
+use crate::{Error, Result};
 
 /// Interleave two byte planes (`p0`, `p1`) of length `count` into `dst[..count * 2]`.
 ///
 /// `count` is `min(p0.len(), p1.len(), dst.len() / 2)`.
 #[inline]
-pub fn unshuffle_planes_2(p0: &[u8], p1: &[u8], dst: &mut [u8]) {
+fn unshuffle_planes_2(p0: &[u8], p1: &[u8], dst: &mut [u8]) {
     let count = p0.len().min(p1.len()).min(dst.len() / 2);
     #[cfg_attr(
         not(all(
@@ -70,7 +90,7 @@ pub fn unshuffle_planes_2(p0: &[u8], p1: &[u8], dst: &mut [u8]) {
 
 /// Interleave four byte planes (`p0..p3`) of length `count` into `dst[..count * 4]`.
 #[inline]
-pub fn unshuffle_planes_4(p0: &[u8], p1: &[u8], p2: &[u8], p3: &[u8], dst: &mut [u8]) {
+fn unshuffle_planes_4(p0: &[u8], p1: &[u8], p2: &[u8], p3: &[u8], dst: &mut [u8]) {
     let count = p0
         .len()
         .min(p1.len())
@@ -152,7 +172,7 @@ pub fn unshuffle_planes_4(p0: &[u8], p1: &[u8], p2: &[u8], p3: &[u8], dst: &mut 
 
 /// Interleave eight byte planes (`planes[0..8]`) of length `count` into `dst[..count * 8]`.
 #[inline]
-pub fn unshuffle_planes_8(planes: [&[u8]; 8], dst: &mut [u8]) {
+fn unshuffle_planes_8(planes: [&[u8]; 8], dst: &mut [u8]) {
     let mut count = dst.len() / 8;
     for p in &planes {
         count = count.min(p.len());
@@ -276,24 +296,8 @@ pub fn unshuffle_planes_8(planes: [&[u8]; 8], dst: &mut [u8]) {
 }
 
 /// Split two-byte elements of `src` into byte planes `p0` (byte 0) and `p1` (byte 1).
-///
-/// Processes `min(src.len() / 2, p0.len(), p1.len())` elements.
-///
-/// # Examples
-/// ```
-/// use tiff_predictor::shuffle;
-///
-/// let src = [1u8, 2, 3, 4, 5, 6];
-/// let (mut p0, mut p1) = ([0u8; 3], [0u8; 3]);
-/// shuffle::shuffle_planes_2(&src, &mut p0, &mut p1);
-/// assert_eq!((p0, p1), ([1, 3, 5], [2, 4, 6]));
-///
-/// let mut back = [0u8; 6];
-/// shuffle::unshuffle_planes_2(&p0, &p1, &mut back);
-/// assert_eq!(back, src);
-/// ```
 #[inline]
-pub fn shuffle_planes_2(src: &[u8], p0: &mut [u8], p1: &mut [u8]) {
+fn shuffle_planes_2(src: &[u8], p0: &mut [u8], p1: &mut [u8]) {
     let count = (src.len() / 2).min(p0.len()).min(p1.len());
     for (i, e) in src.as_chunks::<2>().0.iter().take(count).enumerate() {
         p0[i] = e[0];
@@ -302,26 +306,107 @@ pub fn shuffle_planes_2(src: &[u8], p0: &mut [u8], p1: &mut [u8]) {
 }
 
 /// Split four-byte elements of `src` into byte planes (`p0` = byte 0 ... `p3` = byte 3).
-///
-/// Processes `min(src.len() / 4, p*.len())` elements. Uses AVX2 / NEON when available.
+/// Uses AVX2 / NEON when available.
 #[inline]
-pub fn shuffle_planes_4(src: &[u8], p0: &mut [u8], p1: &mut [u8], p2: &mut [u8], p3: &mut [u8]) {
+fn shuffle_planes_4(src: &[u8], p0: &mut [u8], p1: &mut [u8], p2: &mut [u8], p3: &mut [u8]) {
     shuffle4_msb_first(src, [p3, p2, p1, p0], SimdToken::detect());
 }
 
-/// Split eight-byte elements of `src` into eight byte planes (`planes[k]` = byte `k`).
-///
-/// Processes `min(src.len() / 8, planes[k].len())` elements.
-#[inline]
-pub fn shuffle_planes_8(src: &[u8], planes: [&mut [u8]; 8]) {
-    let mut planes = planes;
-    let count = planes
-        .iter()
-        .map(|p| p.len())
-        .fold(src.len() / 8, usize::min);
-    for (i, e) in src.as_chunks::<8>().0.iter().take(count).enumerate() {
-        for (plane, &byte) in planes.iter_mut().zip(e) {
-            plane[i] = byte;
+/// Check that every plane has the same length `count` and the interleaved buffer is exactly
+/// `count * N` bytes.
+fn check_lengths<const N: usize>(interleaved: usize, planes: [usize; N]) -> Result<()> {
+    const { assert!(N > 0, "shuffle element width N must be at least 1") };
+    let count = planes[0];
+    for got in planes {
+        if got != count {
+            return Err(Error::LengthMismatch {
+                expected: count,
+                got,
+            });
         }
     }
+    if count.checked_mul(N) != Some(interleaved) {
+        return Err(Error::LengthMismatch {
+            expected: count.saturating_mul(N),
+            got: interleaved,
+        });
+    }
+    Ok(())
+}
+
+/// Split the `N`-byte elements of `src` into `N` byte planes: `planes[k][i]` receives byte `k`
+/// of element `i`.
+///
+/// # Errors
+/// [`Error::LengthMismatch`] unless every plane has the same length and `src.len()` is exactly
+/// `N` times that; nothing is written in that case.
+///
+/// # Examples
+/// ```
+/// use tiff_predictor::{shuffle, Error};
+///
+/// let src = [0x11u8, 0x22, 0x33, 0x44, 0xAA, 0xBB, 0xCC, 0xDD];
+/// let mut p = [[0u8; 2]; 4];
+/// let [p0, p1, p2, p3] = &mut p;
+/// shuffle::shuffle_planes(&src, [p0, p1, p2, p3])?;
+/// assert_eq!(p, [[0x11, 0xAA], [0x22, 0xBB], [0x33, 0xCC], [0x44, 0xDD]]);
+///
+/// let (mut a, mut b) = ([0u8; 4], [0u8; 4]);
+/// assert_eq!(
+///     shuffle::shuffle_planes(&src[..7], [&mut a, &mut b]),
+///     Err(Error::LengthMismatch { expected: 8, got: 7 }),
+/// );
+/// # Ok::<(), Error>(())
+/// ```
+pub fn shuffle_planes<const N: usize>(src: &[u8], planes: [&mut [u8]; N]) -> Result<()> {
+    let mut planes = planes;
+    check_lengths(src.len(), planes.each_ref().map(|p| p.len()))?;
+    match &mut planes[..] {
+        [p0, p1] => shuffle_planes_2(src, p0, p1),
+        [p0, p1, p2, p3] => shuffle_planes_4(src, p0, p1, p2, p3),
+        planes => {
+            for (i, e) in src.as_chunks::<N>().0.iter().enumerate() {
+                for (plane, &byte) in planes.iter_mut().zip(e) {
+                    plane[i] = byte;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Interleave `N` byte planes into `N`-byte elements: byte `k` of element `i` in `dst` is
+/// `planes[k][i]`. The inverse of [`shuffle_planes`].
+///
+/// # Errors
+/// [`Error::LengthMismatch`] unless every plane has the same length and `dst.len()` is exactly
+/// `N` times that; nothing is written in that case.
+///
+/// # Examples
+/// ```
+/// use tiff_predictor::shuffle;
+///
+/// let planes: [&[u8]; 4] = [&[0x11, 0xAA], &[0x22, 0xBB], &[0x33, 0xCC], &[0x44, 0xDD]];
+/// let mut dst = [0u8; 8];
+/// shuffle::unshuffle_planes(planes, &mut dst)?;
+/// assert_eq!(dst, [0x11, 0x22, 0x33, 0x44, 0xAA, 0xBB, 0xCC, 0xDD]);
+/// # Ok::<(), tiff_predictor::Error>(())
+/// ```
+pub fn unshuffle_planes<const N: usize>(planes: [&[u8]; N], dst: &mut [u8]) -> Result<()> {
+    check_lengths(dst.len(), planes.map(<[u8]>::len))?;
+    match planes[..] {
+        [p0, p1] => unshuffle_planes_2(p0, p1, dst),
+        [p0, p1, p2, p3] => unshuffle_planes_4(p0, p1, p2, p3, dst),
+        [p0, p1, p2, p3, p4, p5, p6, p7] => {
+            unshuffle_planes_8([p0, p1, p2, p3, p4, p5, p6, p7], dst);
+        }
+        _ => {
+            for (i, out) in dst.as_chunks_mut::<N>().0.iter_mut().enumerate() {
+                for (o, plane) in out.iter_mut().zip(&planes) {
+                    *o = plane[i];
+                }
+            }
+        }
+    }
+    Ok(())
 }

@@ -13,7 +13,7 @@ include = ["/src/**/*.rs", "/Cargo.toml", "/README.md", "/LICENSE"]
 
 [features]
 default = ["std"]
-## Runtime AVX2 detection on x86_64. Disable for `no_std` (+ `alloc`) builds.
+## Runtime AVX2 detection on x86_64. Disable for `no_std` builds (no allocator needed).
 std = []
 
 [dependencies]

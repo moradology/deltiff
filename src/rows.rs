@@ -3,7 +3,7 @@
 
 #![allow(clippy::needless_range_loop)]
 
-use crate::ByteOrder;
+use crate::{ByteOrder, SampleWidth};
 
 /// In-place SIMD forward horizontal differencing for stride-1 little-endian rows (`ELEM_BYTES`
 /// in `{1, 2, 4, 8}`) on `aarch64` NEON and `x86_64` AVX2.
@@ -592,11 +592,11 @@ pub(crate) fn prefix_sum_stride3(row: &mut [u8], simd: Option<SimdToken>) {
     prefix_sum_scalar(row, 3);
 }
 
-/// Inverse Predictor 2 over one scanline of `bps`-byte samples with `spp` interleaved samples.
+/// Inverse Predictor 2 over one scanline of `bps`-wide samples with `spp` interleaved samples.
 pub(crate) fn decode_row_p2(
     row: &mut [u8],
     spp: usize,
-    bps: usize,
+    bps: SampleWidth,
     bo: ByteOrder,
     simd: Option<SimdToken>,
 ) {
@@ -610,12 +610,12 @@ pub(crate) fn decode_row_p2(
     )]
     let wide_simd = simd.filter(|_| spp == 1 && bo == ByteOrder::Little);
     match bps {
-        1 => match spp {
+        SampleWidth::One => match spp {
             1 => prefix_sum_stride1(row, simd),
             3 => prefix_sum_stride3(row, simd),
             s => prefix_sum_scalar(row, s),
         },
-        2 => {
+        SampleWidth::Two => {
             #[cfg(any(
                 all(target_arch = "aarch64", target_feature = "neon"),
                 target_arch = "x86_64",
@@ -628,7 +628,7 @@ pub(crate) fn decode_row_p2(
             }
             prefix_sum_words::<u16, 2>(row, spp, bo);
         }
-        4 => {
+        SampleWidth::Four => {
             #[cfg(any(
                 all(target_arch = "aarch64", target_feature = "neon"),
                 target_arch = "x86_64",
@@ -641,8 +641,7 @@ pub(crate) fn decode_row_p2(
             }
             prefix_sum_words::<u32, 4>(row, spp, bo);
         }
-        8 => prefix_sum_words::<u64, 8>(row, spp, bo),
-        _ => unreachable!("sample width validated by caller"),
+        SampleWidth::Eight => prefix_sum_words::<u64, 8>(row, spp, bo),
     }
 }
 
@@ -670,14 +669,14 @@ fn diff_stride1_dispatch<T: Word<B>, const B: usize>(row: &mut [u8], simd: Optio
 pub(crate) fn encode_row_p2(
     row: &mut [u8],
     spp: usize,
-    bps: usize,
+    bps: SampleWidth,
     bo: ByteOrder,
     simd: Option<SimdToken>,
 ) {
     let le_simd = simd.filter(|_| bo == ByteOrder::Little);
     match (bps, spp) {
-        (1, 1) => diff_stride1_dispatch::<u8, 1>(row, simd),
-        (1, 3) => {
+        (SampleWidth::One, 1) => diff_stride1_dispatch::<u8, 1>(row, simd),
+        (SampleWidth::One, 3) => {
             #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
             if let Some(_simd) = simd {
                 // SAFETY: NEON is mandatory on `aarch64`.
@@ -692,14 +691,17 @@ pub(crate) fn encode_row_p2(
             }
             diff_words::<u8, 1>(row, 3, bo);
         }
-        (1, s) => diff_words::<u8, 1>(row, s, bo),
-        (2, 1) if le_simd.is_some() => diff_stride1_dispatch::<u16, 2>(row, le_simd),
-        (4, 1) if le_simd.is_some() => diff_stride1_dispatch::<u32, 4>(row, le_simd),
-        (8, 1) if le_simd.is_some() => diff_stride1_dispatch::<u64, 8>(row, le_simd),
-        (2, s) => diff_words::<u16, 2>(row, s, bo),
-        (4, s) => diff_words::<u32, 4>(row, s, bo),
-        (8, s) => diff_words::<u64, 8>(row, s, bo),
-        _ => unreachable!("sample width validated by caller"),
+        (SampleWidth::One, s) => diff_words::<u8, 1>(row, s, bo),
+        (SampleWidth::Two, 1) if le_simd.is_some() => diff_stride1_dispatch::<u16, 2>(row, le_simd),
+        (SampleWidth::Four, 1) if le_simd.is_some() => {
+            diff_stride1_dispatch::<u32, 4>(row, le_simd)
+        }
+        (SampleWidth::Eight, 1) if le_simd.is_some() => {
+            diff_stride1_dispatch::<u64, 8>(row, le_simd)
+        }
+        (SampleWidth::Two, s) => diff_words::<u16, 2>(row, s, bo),
+        (SampleWidth::Four, s) => diff_words::<u32, 4>(row, s, bo),
+        (SampleWidth::Eight, s) => diff_words::<u64, 8>(row, s, bo),
     }
 }
 

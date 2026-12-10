@@ -1,99 +1,135 @@
 use super::bytes;
-use crate::shuffle::*;
+use crate::Error;
+use crate::shuffle::{shuffle_planes, unshuffle_planes};
+
+/// Borrow `N` planes of a `Vec<Vec<u8>>` mutably.
+fn planes_mut<const N: usize>(p: &mut [Vec<u8>]) -> [&mut [u8]; N] {
+    let mut it = p.iter_mut().map(Vec::as_mut_slice);
+    core::array::from_fn(|_| it.next().unwrap())
+}
+
+fn planes_ref<const N: usize>(p: &[Vec<u8>]) -> [&[u8]; N] {
+    core::array::from_fn(|k| p[k].as_slice())
+}
 
 #[test]
-fn unshuffle_planes_2_4_8_exact() {
-    for count in [0usize, 1, 15, 16, 17, 33, 64] {
-        let p: Vec<Vec<u8>> = (0..8)
+fn unshuffle_planes_exact_for_vector_and_generic_widths() {
+    fn check<const N: usize>(count: usize) {
+        let p: Vec<Vec<u8>> = (0..N)
             .map(|k| {
                 (0..count)
                     .map(|i| (i.wrapping_mul(2 * k + 3) + k + 1) as u8)
                     .collect()
             })
             .collect();
-
-        let mut out2 = vec![0u8; count * 2];
-        unshuffle_planes_2(&p[0], &p[1], &mut out2);
+        let mut out = vec![0u8; count * N];
+        unshuffle_planes(planes_ref::<N>(&p), &mut out).unwrap();
         for i in 0..count {
-            assert_eq!(&out2[i * 2..i * 2 + 2], &[p[0][i], p[1][i]]);
+            let expect: Vec<u8> = (0..N).map(|k| p[k][i]).collect();
+            assert_eq!(&out[i * N..(i + 1) * N], expect.as_slice(), "N={N} i={i}");
         }
-
-        let mut out4 = vec![0u8; count * 4];
-        unshuffle_planes_4(&p[0], &p[1], &p[2], &p[3], &mut out4);
-        for i in 0..count {
-            assert_eq!(
-                &out4[i * 4..i * 4 + 4],
-                &[p[0][i], p[1][i], p[2][i], p[3][i]]
-            );
-        }
-
-        let mut out8 = vec![0u8; count * 8];
-        let planes: [&[u8]; 8] = std::array::from_fn(|k| p[k].as_slice());
-        unshuffle_planes_8(planes, &mut out8);
-        for i in 0..count {
-            let expect: Vec<u8> = (0..8).map(|k| p[k][i]).collect();
-            assert_eq!(&out8[i * 8..i * 8 + 8], expect.as_slice());
-        }
+    }
+    for count in [0usize, 1, 15, 16, 17, 33, 64] {
+        check::<1>(count);
+        check::<2>(count);
+        check::<3>(count);
+        check::<4>(count);
+        check::<8>(count);
+        check::<16>(count);
     }
 }
 
 #[test]
 fn shuffle_then_unshuffle_roundtrips_across_counts() {
-    for count in [0usize, 1, 2, 15, 16, 17, 31, 32, 33, 47, 64, 65, 129, 1000] {
-        let src2 = bytes(count * 2, 2);
-        let (mut a, mut b) = (vec![0u8; count], vec![0u8; count]);
-        shuffle_planes_2(&src2, &mut a, &mut b);
+    fn check<const N: usize>(count: usize) {
+        let src = bytes(count * N, N as u64);
+        let mut p: Vec<Vec<u8>> = vec![vec![0u8; count]; N];
+        shuffle_planes(&src, planes_mut::<N>(&mut p)).unwrap();
         for i in 0..count {
-            assert_eq!([a[i], b[i]], [src2[i * 2], src2[i * 2 + 1]]);
-        }
-        let mut back = vec![0u8; count * 2];
-        unshuffle_planes_2(&a, &b, &mut back);
-        assert_eq!(back, src2, "elem 2 count={count}");
-
-        let src4 = bytes(count * 4, 4);
-        let mut p: Vec<Vec<u8>> = vec![vec![0u8; count]; 4];
-        let [p0, p1, p2, p3] = &mut p[..] else {
-            unreachable!()
-        };
-        shuffle_planes_4(&src4, p0, p1, p2, p3);
-        for i in 0..count {
-            for k in 0..4 {
-                assert_eq!(p[k][i], src4[i * 4 + k], "elem 4 count={count} i={i} k={k}");
+            for k in 0..N {
+                assert_eq!(p[k][i], src[i * N + k], "N={N} count={count} i={i} k={k}");
             }
         }
-        let mut back = vec![0u8; count * 4];
-        unshuffle_planes_4(&p[0], &p[1], &p[2], &p[3], &mut back);
-        assert_eq!(back, src4, "elem 4 count={count}");
-
-        let src8 = bytes(count * 8, 8);
-        let mut p8: Vec<Vec<u8>> = vec![vec![0u8; count]; 8];
-        let planes: [&mut [u8]; 8] = {
-            let mut it = p8.iter_mut().map(|v| v.as_mut_slice());
-            std::array::from_fn(|_| it.next().unwrap())
-        };
-        shuffle_planes_8(&src8, planes);
-        let planes: [&[u8]; 8] = std::array::from_fn(|k| p8[k].as_slice());
-        let mut back = vec![0u8; count * 8];
-        unshuffle_planes_8(planes, &mut back);
-        assert_eq!(back, src8, "elem 8 count={count}");
+        let mut back = vec![0u8; count * N];
+        unshuffle_planes(planes_ref::<N>(&p), &mut back).unwrap();
+        assert_eq!(back, src, "N={N} count={count}");
+    }
+    for count in [0usize, 1, 2, 15, 16, 17, 31, 32, 33, 47, 64, 65, 129, 1000] {
+        check::<2>(count);
+        check::<3>(count);
+        check::<4>(count);
+        check::<8>(count);
     }
 }
 
 #[test]
-fn shuffle_and_unshuffle_clamp_to_shortest_slice_without_panicking() {
+fn shuffle_rejects_inexact_lengths_without_writing() {
     let src = bytes(40, 1);
-    let mut a = [0u8; 3];
-    let mut b = [0u8; 100];
-    shuffle_planes_2(&src, &mut a, &mut b);
-    assert_eq!(a, [src[0], src[2], src[4]]);
-    assert_eq!(b[3], 0);
 
-    let mut out = [0u8; 7]; // room for 3 two-byte elements
-    unshuffle_planes_2(&src, &src, &mut out);
-    assert_eq!(&out[..6], &[src[0], src[0], src[1], src[1], src[2], src[2]]);
-    assert_eq!(out[6], 0);
+    // Planes of unequal length.
+    let (mut a, mut b) = ([0u8; 3], [0u8; 100]);
+    assert_eq!(
+        shuffle_planes(&src[..6], [&mut a, &mut b]),
+        Err(Error::LengthMismatch {
+            expected: 3,
+            got: 100
+        })
+    );
+    assert_eq!((a, b), ([0; 3], [0; 100]));
+
+    // Source too long, too short, or not a whole number of elements.
+    let (mut a, mut b) = ([0u8; 3], [0u8; 3]);
+    for len in [0usize, 5, 7, 8, 40] {
+        assert_eq!(
+            shuffle_planes(&src[..len], [&mut a, &mut b]),
+            Err(Error::LengthMismatch {
+                expected: 6,
+                got: len
+            })
+        );
+    }
+    assert_eq!((a, b), ([0; 3], [0; 3]));
 
     let mut sink = [0u8; 4];
-    shuffle_planes_4(&[], &mut sink, &mut [], &mut [], &mut []);
+    assert_eq!(
+        shuffle_planes(&[], [&mut sink, &mut [], &mut [], &mut []]),
+        Err(Error::LengthMismatch {
+            expected: 4,
+            got: 0
+        })
+    );
     assert_eq!(sink, [0; 4]);
+    shuffle_planes::<4>(&[], [&mut [], &mut [], &mut [], &mut []]).unwrap();
+}
+
+#[test]
+fn unshuffle_rejects_inexact_lengths_without_writing() {
+    let p = bytes(16, 2);
+    let mut out = [0u8; 7];
+    assert_eq!(
+        unshuffle_planes([&p[..3], &p[..3]], &mut out),
+        Err(Error::LengthMismatch {
+            expected: 6,
+            got: 7
+        })
+    );
+    assert_eq!(out, [0; 7]);
+
+    let mut out = [0u8; 32];
+    assert_eq!(
+        unshuffle_planes([&p[..8], &p[..8], &p[..8], &p[..7]], &mut out),
+        Err(Error::LengthMismatch {
+            expected: 8,
+            got: 7
+        })
+    );
+    assert_eq!(
+        unshuffle_planes([&p[..4]; 8], &mut out[..31]),
+        Err(Error::LengthMismatch {
+            expected: 32,
+            got: 31
+        })
+    );
+    assert_eq!(out, [0; 32]);
+    unshuffle_planes([&p[..4]; 8], &mut out).unwrap();
 }

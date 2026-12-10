@@ -2,8 +2,8 @@
 //! supports it) and the scalar path over awkward lengths and compares bytes exactly.
 
 use super::bytes;
-use crate::ByteOrder;
 use crate::rows::*;
+use crate::{ByteOrder, SampleWidth};
 
 const LENS: &[usize] = &[
     0, 1, 2, 3, 4, 5, 7, 8, 9, 15, 16, 17, 23, 24, 31, 32, 33, 47, 48, 49, 63, 64, 65, 95, 96, 97,
@@ -80,14 +80,20 @@ fn decode_row_p2_simd_matches_scalar_for_every_width_stride_and_byte_order() {
     let Some(tok) = SimdToken::detect() else {
         return;
     };
-    for bps in [1usize, 2, 4, 8] {
+    for sw in [
+        SampleWidth::One,
+        SampleWidth::Two,
+        SampleWidth::Four,
+        SampleWidth::Eight,
+    ] {
+        let bps = sw.bytes();
         for spp in [1usize, 2, 3, 4, 5] {
             for bo in [ByteOrder::Little, ByteOrder::Big] {
                 for w in 0..=40usize {
                     let input = bytes(w * spp * bps, (w * 31 + spp * 7 + bps) as u64);
                     let (mut simd, mut scalar) = (input.clone(), input);
-                    decode_row_p2(&mut simd, spp, bps, bo, Some(tok));
-                    decode_row_p2(&mut scalar, spp, bps, bo, None);
+                    decode_row_p2(&mut simd, spp, sw, bo, Some(tok));
+                    decode_row_p2(&mut scalar, spp, sw, bo, None);
                     assert_eq!(simd, scalar, "decode bps={bps} spp={spp} {bo:?} w={w}");
                 }
             }
@@ -100,14 +106,20 @@ fn encode_row_p2_simd_matches_scalar_for_every_width_stride_and_byte_order() {
     let Some(tok) = SimdToken::detect() else {
         return;
     };
-    for bps in [1usize, 2, 4, 8] {
+    for sw in [
+        SampleWidth::One,
+        SampleWidth::Two,
+        SampleWidth::Four,
+        SampleWidth::Eight,
+    ] {
+        let bps = sw.bytes();
         for spp in [1usize, 2, 3, 4, 5] {
             for bo in [ByteOrder::Little, ByteOrder::Big] {
                 for w in (0..=40usize).chain([63, 64, 65, 100]) {
                     let input = bytes(w * spp * bps, (w * 13 + spp * 5 + bps) as u64);
                     let (mut simd, mut scalar) = (input.clone(), input);
-                    encode_row_p2(&mut simd, spp, bps, bo, Some(tok));
-                    encode_row_p2(&mut scalar, spp, bps, bo, None);
+                    encode_row_p2(&mut simd, spp, sw, bo, Some(tok));
+                    encode_row_p2(&mut scalar, spp, sw, bo, None);
                     assert_eq!(simd, scalar, "encode bps={bps} spp={spp} {bo:?} w={w}");
                 }
             }
@@ -231,17 +243,23 @@ fn row_kernels_on_misaligned_subslices_match_scalar() {
             prefix_sum_scalar(&mut b[off..off + len * 3], 3);
             assert_eq!(a, b, "prefix3 off={off} len={len}");
 
-            for bps in [1usize, 2, 4, 8] {
+            for sw in [
+                SampleWidth::One,
+                SampleWidth::Two,
+                SampleWidth::Four,
+                SampleWidth::Eight,
+            ] {
+                let bps = sw.bytes();
                 for spp in [1usize, 3] {
                     let r = off..off + len * bps * spp;
                     for bo in [ByteOrder::Little, ByteOrder::Big] {
                         let (mut a, mut b) = (backing.clone(), backing.clone());
-                        decode_row_p2(&mut a[r.clone()], spp, bps, bo, Some(tok));
-                        decode_row_p2(&mut b[r.clone()], spp, bps, bo, None);
+                        decode_row_p2(&mut a[r.clone()], spp, sw, bo, Some(tok));
+                        decode_row_p2(&mut b[r.clone()], spp, sw, bo, None);
                         assert_eq!(a, b, "p2 decode bps={bps} spp={spp} off={off} len={len}");
                         let (mut a, mut b) = (backing.clone(), backing.clone());
-                        encode_row_p2(&mut a[r.clone()], spp, bps, bo, Some(tok));
-                        encode_row_p2(&mut b[r.clone()], spp, bps, bo, None);
+                        encode_row_p2(&mut a[r.clone()], spp, sw, bo, Some(tok));
+                        encode_row_p2(&mut b[r.clone()], spp, sw, bo, None);
                         assert_eq!(a, b, "p2 encode bps={bps} spp={spp} off={off} len={len}");
                     }
                 }

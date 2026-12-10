@@ -1,43 +1,58 @@
 # `tiff-predictor`
 
-**SIMD-accelerated TIFF Predictor 2 (horizontal differencing), Predictor 3 (floating-point byte-plane differencing), and 2/4/8-byte plane shuffle/unshuffle.** Pure buffer-in / buffer-out, zero dependencies, `no_std` + `alloc` capable. Extracted from [cogzilla](https://github.com/moradology/cogzilla).
+**SIMD-accelerated TIFF Predictor 2 (horizontal differencing), Predictor 3 (floating-point byte-plane differencing), and 2/4/8-byte plane shuffle/unshuffle.** Pure buffer-in / buffer-out, zero dependencies, `no_std` with no allocator. Extracted from [cogzilla](https://github.com/moradology/cogzilla).
 
 Not yet published to crates.io.
 
 ## Example
 
 ```rust
-use tiff_predictor::{ByteOrder, TileLayout, predictor2, predictor3};
+use tiff_predictor::{ByteOrder, FloatWidth, Layout, SampleWidth, predictor2, predictor3, shuffle};
 
-// Predictor 2: undo horizontal differencing in place on a 4x1 RGB u8 tile.
-let layout = TileLayout::new(4, 1, 3);
-let mut rgb = vec![10u8, 20, 30, 1, 1, 1, 1, 1, 1, 1, 1, 1];
-predictor2::decode_in_place(&mut rgb, layout, 1, ByteOrder::Little).unwrap();
-assert_eq!(rgb, [10, 20, 30, 11, 21, 31, 12, 22, 32, 13, 23, 33]);
+fn main() -> Result<(), tiff_predictor::Error> {
+    // Predictor 2: undo horizontal differencing in place on a 4x1 RGB u8 tile.
+    let layout = Layout::new(4, 1, 3)?;
+    let mut rgb = vec![10u8, 20, 30, 1, 1, 1, 1, 1, 1, 1, 1, 1];
+    predictor2::decode_in_place(&mut rgb, layout, SampleWidth::One, ByteOrder::Little)?;
+    assert_eq!(rgb, [10, 20, 30, 11, 21, 31, 12, 22, 32, 13, 23, 33]);
 
-// Predictor 3: float tile <-> predictor-encoded bytes.
-let layout = TileLayout::new(4, 2, 1);
-let pixels: Vec<f32> = (0..8).map(|i| i as f32 * 0.25).collect();
-let mut tile = vec![0u8; 8 * 4];
-predictor3::encode_f32(&pixels, layout, &mut tile).unwrap();
+    // Predictor 3: band-planar f32 tile <-> predictor-encoded bytes, with one scanline of
+    // caller-owned scratch (reusable across tiles).
+    let layout = Layout::new(4, 2, 1)?;
+    let pixels: Vec<f32> = (0..8).map(|i| i as f32 * 0.25).collect();
+    let mut scratch = vec![0u8; predictor3::scratch_len(layout, FloatWidth::F32)];
+    let mut tile = vec![0u8; 8 * 4];
+    predictor3::encode_from_planar(&pixels, layout, &mut tile, &mut scratch)?;
 
-let mut decoded = vec![0f32; 8];
-predictor3::decode_f32(&tile, layout, &mut decoded).unwrap();
-assert_eq!(decoded, pixels);
+    let mut decoded = vec![0f32; 8];
+    predictor3::decode_to_planar(&tile, layout, &mut decoded, &mut scratch)?;
+    assert_eq!(decoded, pixels);
+
+    // Shuffle: exact-length byte-plane split and merge.
+    let mut planes = [[0u8; 2]; 4];
+    let [p0, p1, p2, p3] = &mut planes;
+    shuffle::shuffle_planes(&tile[..8], [p0, p1, p2, p3])?;
+    let mut back = [0u8; 8];
+    shuffle::unshuffle_planes(planes.each_ref().map(|p| &p[..]), &mut back)?;
+    assert_eq!(back, tile[..8]);
+    Ok(())
+}
 ```
 
 ## Layout and API
 
-| Module | Functions |
+| Item | API |
 | :--- | :--- |
-| `predictor2` | `decode_in_place`, `encode_in_place` on `&mut [u8]` (1/2/4/8-byte widths, either `ByteOrder`, any stride) |
-| `predictor3` | `decode_{f32,f64,f16,f16_bits}`, `*_in_place`, `encode_{f32,f64,f16,f16_bits}`, `encode_in_place`, `*_with_scratch`, `scratch_len` |
-| `shuffle` | `shuffle_planes_{2,4,8}`, `unshuffle_planes_{2,4,8}` |
-| root | `TileLayout`, `ByteOrder`, `Error`, `f16_to_f32`, `f32_to_f16_bits` |
+| `predictor2` | `decode_in_place`, `encode_in_place` on chunky `&mut [u8]` (`SampleWidth::{One,Two,Four,Eight}`, either `ByteOrder`, any stride) |
+| `predictor3` | `decode_to_planar`, `decode_to_planar_in_place`, `encode_from_planar` (generic over `FloatSample`: `f32`, `f64`, `u16` binary16 bits), `encode_chunky_in_place`, `scratch_len` |
+| `shuffle` | `shuffle_planes::<N>`, `unshuffle_planes::<N>` (exact lengths; kernels for `N` = 2/4/8) |
+| root | `Layout`, `SampleWidth`, `FloatWidth`, `ByteOrder`, `Error`, `Result`, `f16_to_f32`, `f32_to_f16_bits` |
 
-**Note on Predictor 3 layout:** decoded Predictor 3 output is **band-planar** (`dst[band * width * height + y * width + x]`), not pixel-interleaved. NaN payloads, signed zeros, and subnormals round-trip bit-exactly.
+**Validated layout:** `Layout::new(width, height, samples_per_pixel)` rejects `samples_per_pixel == 0` (`Error::ZeroSamplesPerPixel`) and any size that would overflow `usize` (`Error::LayoutOverflow`), so every derived size is infallible. Zero width or height is a valid empty tile.
 
-**Scratch memory:** copying Predictor 3 decode and all Predictor 3 encodes need one scanline of scratch. The plain functions allocate it fallibly (returning `Error::AllocationFailed` rather than aborting) and only after every buffer length has been validated; the `*_with_scratch` variants take a caller-supplied buffer of `predictor3::scratch_len(layout, bytes_per_sample)` bytes and never allocate.
+**Note on Predictor 3 layout:** typed Predictor 3 buffers are **band-planar** (`dst[band * width * height + y * width + x]`), not pixel-interleaved; `encode_chunky_in_place` works on raw chunky TIFF bytes instead. NaN payloads, signed zeros, and subnormals round-trip bit-exactly.
+
+**Scratch memory:** `decode_to_planar`, `encode_from_planar` and `encode_chunky_in_place` take one scanline of caller-supplied scratch, `predictor3::scratch_len(layout, width)` bytes; the crate never allocates. Every buffer, scratch included, is validated before any work is done (also for zero-area layouts), and a short buffer is reported as `Error::BufferTooSmall { needed, got }` with all outputs unmodified.
 
 ## SIMD status
 
@@ -49,14 +64,14 @@ assert_eq!(decoded, pixels);
 | P3 decode `f32` (1 band) | yes | yes | yes |
 | P3 decode `f32` (3-band fused deinterleave) | yes | yes | scalar transpose |
 | P3 encode `f32` | yes | yes | scalar |
-| `unshuffle_planes_{2,4,8}` | autovec | autovec | yes |
-| `shuffle_planes_4` | yes | yes | scalar |
+| `unshuffle_planes::<{2,4,8}>` | autovec | autovec | yes |
+| `shuffle_planes::<4>` | yes | yes | scalar |
 
 **Verification:** CI runs the full test suite natively on x86_64 (AVX2) and `ubuntu-24.04-arm` (NEON), under wasmtime on `wasm32-wasip1` with `simd128`, and repeats each run with `RUSTFLAGS="--cfg tiff_predictor_force_scalar"` as a scalar control. Every vector kernel is also compared bit-for-bit against its scalar counterpart on misaligned subslices with every tail length. The scalar path runs under Miri, and two `cargo-fuzz` targets (`p2_layout`, `p3_planes`; see [`fuzz/`](fuzz)) get a short smoke run on both architectures. The libtiff byte-for-byte oracle is not wired up yet.
 
 ## Features and MSRV
 
-* `std` (default): runtime AVX2 detection on x86_64. With `default-features = false` the crate is `#![no_std]` and needs only `alloc`; AVX2 is then used only if the build enables `-C target-feature=+avx2`. NEON (aarch64) and `simd128` (wasm32) are selected at compile time either way.
+* `std` (default): runtime AVX2 detection on x86_64. With `default-features = false` the crate is `#![no_std]` and needs no allocator; AVX2 is then used only if the build enables `-C target-feature=+avx2`. NEON (aarch64) and `simd128` (wasm32) are selected at compile time either way.
 * MSRV: Rust 1.88, checked in CI.
 * Every `unsafe` block carries a `// SAFETY:` comment, enforced by `clippy::undocumented_unsafe_blocks`.
 
