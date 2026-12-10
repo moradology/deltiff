@@ -4,12 +4,12 @@
 //! wrapping-arithmetic reference, then round-tripped. Buffers start at offsets 0..=31 inside a
 //! padded backing allocation, may be one byte short or oversized, and the padding and any tail
 //! beyond the tile must be left untouched. Extreme layouts paired with tiny buffers must be
-//! rejected without modifying the buffer.
+//! rejected without modifying the buffer (or, if they overflow, by `Layout::new`).
 #![no_main]
 
 use arbitrary::Arbitrary;
 use libfuzzer_sys::fuzz_target;
-use tiff_predictor::{ByteOrder, Error, TileLayout, predictor2};
+use tiff_predictor::{ByteOrder, Error, Layout, SampleWidth, predictor2};
 
 const PAD: u8 = 0xA5;
 
@@ -59,25 +59,27 @@ fn store(mut v: u64, out: &mut [u8], bo: ByteOrder) {
 
 /// Scalar reference: `encode = true` differences, `false` prefix-sums, per channel, wrapping
 /// at the sample width.
-fn reference(buf: &[u8], l: TileLayout, bps: usize, bo: ByteOrder, encode: bool) -> Vec<u8> {
+fn reference(buf: &[u8], l: Layout, sw: SampleWidth, bo: ByteOrder, encode: bool) -> Vec<u8> {
+    let bps = sw.bytes();
+    let spp = l.samples_per_pixel();
     let mask = if bps == 8 {
         u64::MAX
     } else {
         (1u64 << (8 * bps)) - 1
     };
     let mut out = buf.to_vec();
-    let spr = l.width * l.samples_per_pixel;
+    let spr = l.width() * spp;
     let row = spr * bps;
-    for y in 0..l.height {
+    for y in 0..l.height() {
         let r = &mut out[y * row..(y + 1) * row];
         let order: Box<dyn Iterator<Item = usize>> = if encode {
-            Box::new((l.samples_per_pixel..spr).rev())
+            Box::new((spp..spr).rev())
         } else {
-            Box::new(l.samples_per_pixel..spr)
+            Box::new(spp..spr)
         };
         for i in order {
             let cur = load(&r[i * bps..][..bps], bo);
-            let prev = load(&r[(i - l.samples_per_pixel) * bps..][..bps], bo);
+            let prev = load(&r[(i - spp) * bps..][..bps], bo);
             let v = if encode {
                 cur.wrapping_sub(prev)
             } else {
@@ -90,7 +92,12 @@ fn reference(buf: &[u8], l: TileLayout, bps: usize, bo: ByteOrder, encode: bool)
 }
 
 fuzz_target!(|inp: Input| {
-    let bps = [1usize, 2, 4, 8][usize::from(inp.width_sel % 4)];
+    let sw = [
+        SampleWidth::One,
+        SampleWidth::Two,
+        SampleWidth::Four,
+        SampleWidth::Eight,
+    ][usize::from(inp.width_sel % 4)];
     let bo = if inp.big_endian {
         ByteOrder::Big
     } else {
@@ -100,19 +107,26 @@ fuzz_target!(|inp: Input| {
 
     if let Some((a, b)) = inp.extreme {
         // Extreme dimensions with a tiny real buffer: must fail cleanly and touch nothing.
-        let l = TileLayout::new(
+        let l = match Layout::new(
             usize::MAX >> (a % 16),
             1 + (usize::MAX >> (usize::BITS / 2 + u32::from(b) % (usize::BITS / 2))),
             1 + usize::from(b % 4),
-        );
+        ) {
+            Ok(l) => l,
+            Err(e) => {
+                assert_eq!(e, Error::LayoutOverflow);
+                return;
+            }
+        };
         let mut buf = inp.bytes.clone();
         buf.truncate(4096);
         let keep = buf.clone();
-        assert!(matches!(
-            predictor2::decode_in_place(&mut buf, l, bps, bo),
-            Err(Error::SizeMismatch { .. })
-        ));
-        assert!(predictor2::encode_in_place(&mut buf, l, bps, bo).is_err());
+        let too_small = Err(Error::BufferTooSmall {
+            needed: l.byte_len(sw),
+            got: buf.len(),
+        });
+        assert_eq!(predictor2::decode_in_place(&mut buf, l, sw, bo), too_small);
+        assert_eq!(predictor2::encode_in_place(&mut buf, l, sw, bo), too_small);
         assert_eq!(buf, keep);
         return;
     }
@@ -124,12 +138,13 @@ fuzz_target!(|inp: Input| {
         4 => 2,
         n => usize::from(n) + 1,
     };
-    let l = TileLayout::new(
+    let l = Layout::new(
         usize::from(inp.width % 64),
         usize::from(inp.height % 5),
         spp,
-    );
-    let need = l.width * l.height * spp * bps;
+    )
+    .unwrap();
+    let need = l.byte_len(sw);
     let len = match inp.len {
         Len::Exact => need,
         Len::OneShort => need.saturating_sub(1),
@@ -143,15 +158,15 @@ fuzz_target!(|inp: Input| {
 
     if len < need {
         let keep = backing.clone();
-        assert!(predictor2::encode_in_place(&mut backing[off..off + len], l, bps, bo).is_err());
-        assert!(predictor2::decode_in_place(&mut backing[off..off + len], l, bps, bo).is_err());
+        assert!(predictor2::encode_in_place(&mut backing[off..off + len], l, sw, bo).is_err());
+        assert!(predictor2::decode_in_place(&mut backing[off..off + len], l, sw, bo).is_err());
         assert_eq!(backing, keep);
         return;
     }
 
     // Encode, independently of decode.
-    let want_enc = reference(&data[..need], l, bps, bo, true);
-    predictor2::encode_in_place(&mut backing[off..off + len], l, bps, bo).unwrap();
+    let want_enc = reference(&data[..need], l, sw, bo, true);
+    predictor2::encode_in_place(&mut backing[off..off + len], l, sw, bo).unwrap();
     assert_eq!(&backing[off..off + need], &want_enc[..], "encode");
     assert_eq!(
         &backing[off + need..off + len],
@@ -162,8 +177,8 @@ fuzz_target!(|inp: Input| {
     // Decode of arbitrary bytes, independently of encode.
     let mut dec = backing.clone();
     dec[off..off + len].copy_from_slice(&data);
-    let want_dec = reference(&data[..need], l, bps, bo, false);
-    predictor2::decode_in_place(&mut dec[off..off + len], l, bps, bo).unwrap();
+    let want_dec = reference(&data[..need], l, sw, bo, false);
+    predictor2::decode_in_place(&mut dec[off..off + len], l, sw, bo).unwrap();
     assert_eq!(&dec[off..off + need], &want_dec[..], "decode");
     assert_eq!(
         &dec[off + need..off + len],
@@ -175,7 +190,7 @@ fuzz_target!(|inp: Input| {
     }
 
     // Round trip.
-    predictor2::decode_in_place(&mut backing[off..off + len], l, bps, bo).unwrap();
+    predictor2::decode_in_place(&mut backing[off..off + len], l, sw, bo).unwrap();
     assert_eq!(&backing[off..off + len], &data[..], "round trip");
 
     for b in backing[..off].iter().chain(&backing[off + len..]) {

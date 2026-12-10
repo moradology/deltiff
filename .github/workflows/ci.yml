@@ -56,7 +56,7 @@ jobs:
         run: cargo test
       - name: Doc tests
         run: cargo test --doc
-      - name: Test (no_std build, alloc only)
+      - name: Test (no_std build)
         run: cargo test --no-default-features
       - name: Test (scalar control)
         run: cargo test
