@@ -410,6 +410,17 @@ fn zero_area_layouts_need_no_scratch_and_scratch_len_agrees() {
 }
 
 #[test]
+fn undersized_scratch_is_rejected_for_every_copying_entry_point() {
+    let l = TileLayout::new(4, 2, 1);
+    let mut small = [0u8; 15];
+    let err = Err(Error::SizeMismatch { expected: 16, got: 15 });
+    let mut f = [0f32; 8];
+    assert_eq!(decode_f32_with_scratch(&[0; 32], l, &mut f, &mut small), err);
+    assert_eq!(encode_f32_with_scratch(&f, l, &mut [0; 32], &mut small), err);
+    assert_eq!(encode_in_place_with_scratch(&mut [0; 32], l, 4, &mut small), err);
+}
+
+#[test]
 fn with_scratch_variants_match_allocating_variants_and_leave_scratch_tail_untouched() {
     const SENTINEL: u8 = 0xA5;
     for spp in [1usize, 3, 4] {

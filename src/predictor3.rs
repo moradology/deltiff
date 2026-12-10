@@ -88,13 +88,21 @@ fn alloc_scratch(len: usize) -> Result<Vec<u8>> {
 }
 
 /// Validate a caller-supplied scratch buffer and narrow it to exactly one scanline.
-fn take_scratch<'a>(scratch: &'a mut [u8], d: &Dims) -> Result<&'a mut [u8]> {
-    TileLayout::check_len(d.row_bytes, scratch.len())?;
-    Ok(&mut scratch[..d.row_bytes])
+fn take_row_scratch(scratch: &mut [u8], row_bytes: usize) -> Result<&mut [u8]> {
+    TileLayout::check_len(row_bytes, scratch.len())?;
+    Ok(&mut scratch[..row_bytes])
 }
 
 /// Source of mutable scanlines: either the caller's buffer, or per-row scratch copies.
-enum Rows<'a> {
+///
+/// Every row is `row_bytes` long; construction validates the scratch length once, so
+/// [`Rows::row`] cannot fail.
+struct Rows<'a> {
+    row_bytes: usize,
+    kind: RowsKind<'a>,
+}
+
+enum RowsKind<'a> {
     InPlace(&'a mut [u8]),
     Copy {
         src: &'a [u8],
@@ -103,20 +111,29 @@ enum Rows<'a> {
 }
 
 impl<'a> Rows<'a> {
-    fn in_place(buf: &'a mut [u8]) -> Self {
-        Rows::InPlace(buf)
+    fn in_place(buf: &'a mut [u8], row_bytes: usize) -> Self {
+        Rows {
+            row_bytes,
+            kind: RowsKind::InPlace(buf),
+        }
     }
 
-    /// `scratch` must be exactly `row_bytes` long.
-    fn copying(src: &'a [u8], scratch: &'a mut [u8]) -> Self {
-        Rows::Copy { src, scratch }
+    /// Validates that `scratch` holds at least `row_bytes` bytes and narrows it to exactly one
+    /// scanline.
+    fn copying(src: &'a [u8], scratch: &'a mut [u8], row_bytes: usize) -> Result<Self> {
+        let scratch = take_row_scratch(scratch, row_bytes)?;
+        Ok(Rows {
+            row_bytes,
+            kind: RowsKind::Copy { src, scratch },
+        })
     }
 
-    fn row(&mut self, y: usize, row_bytes: usize) -> &mut [u8] {
-        match self {
-            Rows::InPlace(buf) => &mut buf[y * row_bytes..(y + 1) * row_bytes],
-            Rows::Copy { src, scratch } => {
-                scratch.copy_from_slice(&src[y * row_bytes..(y + 1) * row_bytes]);
+    fn row(&mut self, y: usize) -> &mut [u8] {
+        let n = self.row_bytes;
+        match &mut self.kind {
+            RowsKind::InPlace(buf) => &mut buf[y * n..(y + 1) * n],
+            RowsKind::Copy { src, scratch } => {
+                scratch.copy_from_slice(&src[y * n..(y + 1) * n]);
                 scratch
             }
         }
@@ -168,7 +185,7 @@ fn decode_generic<const B: usize, T: Copy>(
 ) {
     let simd = simd_available();
     for y in 0..d.height {
-        let row = rows.row(y, d.row_bytes);
+        let row = rows.row(y);
         prefix_sum_bytes(row, d.spp, simd);
         scatter_row::<B, T>(row, d, y, dst, &conv);
     }
@@ -178,7 +195,7 @@ fn decode_f32_core(mut rows: Rows<'_>, d: &Dims, dst: &mut [f32]) {
     let simd = simd_available();
     let (w, spr) = (d.width, d.samples_per_row);
     for y in 0..d.height {
-        let row = rows.row(y, d.row_bytes);
+        let row = rows.row(y);
         prefix_sum_bytes(row, d.spp, simd);
         let planes = [
             &row[..spr],
@@ -222,7 +239,7 @@ pub fn decode_f32(src: &[u8], layout: TileLayout, dst: &mut [f32]) -> Result<()>
         return Ok(());
     };
     let mut scratch = alloc_scratch(d.row_bytes)?;
-    decode_f32_core(Rows::copying(src, &mut scratch), &d, dst);
+    decode_f32_core(Rows::copying(src, &mut scratch, d.row_bytes)?, &d, dst);
     Ok(())
 }
 
@@ -256,8 +273,7 @@ pub fn decode_f32_with_scratch(
     let Some(d) = prepare_decode::<4, f32>(src.len(), layout, dst)? else {
         return Ok(());
     };
-    let scratch = take_scratch(scratch, &d)?;
-    decode_f32_core(Rows::copying(src, scratch), &d, dst);
+    decode_f32_core(Rows::copying(src, scratch, d.row_bytes)?, &d, dst);
     Ok(())
 }
 
@@ -270,7 +286,7 @@ pub fn decode_f32_in_place(buf: &mut [u8], layout: TileLayout, dst: &mut [f32]) 
     let Some(d) = prepare_decode::<4, f32>(buf.len(), layout, dst)? else {
         return Ok(());
     };
-    decode_f32_core(Rows::in_place(buf), &d, dst);
+    decode_f32_core(Rows::in_place(buf, d.row_bytes), &d, dst);
     Ok(())
 }
 
@@ -287,13 +303,13 @@ fn decode_copying<const B: usize, T: Copy>(
     };
     let mut owned;
     let scratch = match scratch {
-        Some(s) => take_scratch(s, &d)?,
+        Some(s) => s,
         None => {
             owned = alloc_scratch(d.row_bytes)?;
             &mut owned[..]
         }
     };
-    decode_generic::<B, T>(Rows::copying(src, scratch), &d, dst, conv);
+    decode_generic::<B, T>(Rows::copying(src, scratch, d.row_bytes)?, &d, dst, conv);
     Ok(())
 }
 
@@ -307,7 +323,7 @@ fn decode_in_place_generic<const B: usize, T: Copy>(
     let Some(d) = prepare_decode::<B, T>(buf.len(), layout, dst)? else {
         return Ok(());
     };
-    decode_generic::<B, T>(Rows::in_place(buf), &d, dst, conv);
+    decode_generic::<B, T>(Rows::in_place(buf, d.row_bytes), &d, dst, conv);
     Ok(())
 }
 
@@ -439,7 +455,7 @@ fn with_scratch<R>(
     f: impl FnOnce(&mut [u8]) -> R,
 ) -> Result<R> {
     match scratch {
-        Some(s) => Ok(f(take_scratch(s, d)?)),
+        Some(s) => Ok(f(take_row_scratch(s, d.row_bytes)?)),
         None => Ok(f(&mut alloc_scratch(d.row_bytes)?)),
     }
 }
