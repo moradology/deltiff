@@ -52,15 +52,20 @@ impl TileLayout {
         }
     }
 
-    /// Total number of samples (`width * height * samples_per_pixel`), or `None` on overflow.
+    /// Total number of samples (`width * height * samples_per_pixel`), or `None` on overflow
+    /// or if `samples_per_pixel == 0` (an invalid layout, rejected by every codec entry point).
     #[must_use]
     pub fn sample_count(&self) -> Option<usize> {
+        if self.samples_per_pixel == 0 {
+            return None;
+        }
         self.width
             .checked_mul(self.height)?
             .checked_mul(self.samples_per_pixel)
     }
 
-    /// Total byte size for `bytes_per_sample`-wide samples, or `None` on overflow.
+    /// Total byte size for `bytes_per_sample`-wide samples, or `None` on overflow or if
+    /// `samples_per_pixel == 0`.
     #[must_use]
     pub fn byte_len(&self, bytes_per_sample: usize) -> Option<usize> {
         self.sample_count()?.checked_mul(bytes_per_sample)

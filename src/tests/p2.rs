@@ -227,6 +227,18 @@ fn layout_helpers_report_sizes_and_overflow() {
     assert_eq!(TileLayout::new(usize::MAX, 1, 1).byte_len(2), None);
 }
 
+#[test]
+fn layout_helpers_reject_zero_samples_per_pixel_like_dims() {
+    let l = TileLayout::new(4, 3, 0);
+    assert_eq!(l.sample_count(), None);
+    assert_eq!(l.byte_len(4), None);
+    let mut out = [0u8; 12];
+    assert_eq!(
+        decode_in_place(&mut out, l, 1, ByteOrder::Little),
+        Err(Error::InvalidSamplesPerPixel)
+    );
+}
+
 /// Issue #1: P2 on byte subslices starting at offsets 0..32 must match the reference (the NEON
 /// and AVX2 paths reinterpret byte offsets as typed lanes) and leave surrounding bytes alone.
 #[test]

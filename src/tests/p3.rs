@@ -382,7 +382,19 @@ fn scratch_len_matches_row_bytes_and_reports_overflow() {
     assert_eq!(scratch_len(TileLayout::new(7, 99, 3), 4), Some(7 * 3 * 4));
     assert_eq!(scratch_len(TileLayout::new(0, 5, 3), 8), Some(0));
     assert_eq!(scratch_len(TileLayout::new(usize::MAX, 1, 1), 2), None);
-    assert_eq!(scratch_len(TileLayout::new(usize::MAX / 2, 1, 3), 1), None);
+    assert_eq!(scratch_len(TileLayout::new(usize::MAX / 2, 1, 3), 2), None);
+}
+
+#[test]
+fn scratch_len_rejects_zero_spp_and_unsupported_sample_width() {
+    assert_eq!(scratch_len(TileLayout::new(4, 4, 0), 4), None);
+    assert_eq!(scratch_len(TileLayout::new(0, 0, 0), 4), None);
+    for bps in [0usize, 1, 3, 5, 6, 7, 9, 16] {
+        assert_eq!(scratch_len(TileLayout::new(4, 4, 1), bps), None, "bps {bps}");
+    }
+    for bps in [2usize, 4, 8] {
+        assert_eq!(scratch_len(TileLayout::new(4, 4, 1), bps), Some(4 * bps));
+    }
 }
 
 #[test]
