@@ -1352,33 +1352,50 @@ unsafe fn shuffle8_msb_first_simd(src: &[u8], out: [*mut u8; 8], n: usize) -> us
 
 /// Split 8-byte elements of `src` into eight byte planes (`out[0]` = byte 7, `out[7]` = byte 0).
 pub(crate) fn shuffle8_msb_first(src: &[u8], out: [&mut [u8]; 8], simd: Option<SimdToken>) {
-    let mut n = src.len() / 8;
-    for o in &out {
-        n = n.min(o.len());
-    }
+    let [o0, o1, o2, o3, o4, o5, o6, o7] = out;
+    let n = (src.len() / 8)
+        .min(o0.len())
+        .min(o1.len())
+        .min(o2.len())
+        .min(o3.len())
+        .min(o4.len())
+        .min(o5.len())
+        .min(o6.len())
+        .min(o7.len());
     #[allow(unused_mut)]
     let mut i = 0usize;
     #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
     if let Some(_simd) = simd {
-        let mut ptrs = [core::ptr::null_mut(); 8];
-        for (dst, o) in ptrs.iter_mut().zip(out.iter()) {
-            *dst = o.as_ptr().cast_mut();
-        }
-        // SAFETY: the `SimdToken` proves NEON; `n` bounds `src` and every plane (which are
-        // disjoint `&mut [u8]` slices).
-        i = unsafe { shuffle8_msb_first_simd(src, ptrs, n) };
+        // SAFETY: the `SimdToken` proves NEON; `n` bounds `src` and every plane (each pointer is
+        // derived from a disjoint `&mut [u8]` slice via `as_mut_ptr`).
+        i = unsafe {
+            shuffle8_msb_first_simd(
+                src,
+                [
+                    o0.as_mut_ptr(),
+                    o1.as_mut_ptr(),
+                    o2.as_mut_ptr(),
+                    o3.as_mut_ptr(),
+                    o4.as_mut_ptr(),
+                    o5.as_mut_ptr(),
+                    o6.as_mut_ptr(),
+                    o7.as_mut_ptr(),
+                ],
+                n,
+            )
+        };
     }
     let _ = simd;
     while i < n {
         let base = i * 8;
-        out[0][i] = src[base + 7];
-        out[1][i] = src[base + 6];
-        out[2][i] = src[base + 5];
-        out[3][i] = src[base + 4];
-        out[4][i] = src[base + 3];
-        out[5][i] = src[base + 2];
-        out[6][i] = src[base + 1];
-        out[7][i] = src[base];
+        o0[i] = src[base + 7];
+        o1[i] = src[base + 6];
+        o2[i] = src[base + 5];
+        o3[i] = src[base + 4];
+        o4[i] = src[base + 3];
+        o5[i] = src[base + 2];
+        o6[i] = src[base + 1];
+        o7[i] = src[base];
         i += 1;
     }
 }

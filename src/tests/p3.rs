@@ -804,3 +804,121 @@ fn row_wise_rejects_short_buffers_without_writing() {
     );
     assert!(dst_b.iter().all(|&b| b == 0x77));
 }
+
+#[test]
+fn row_wise_misaligned_subslices_leave_guard_margins_untouched() {
+    const PAD: u8 = 0xB3;
+    const F32_PAD: u32 = 0xDEAD_BEEF;
+    const F64_PAD: u64 = 0xDEAD_BEEF_CAFE_BABE;
+    const U16_PAD: u16 = 0xA55A;
+
+    for spp in [1usize, 3, 4] {
+        for w in thin(&[1usize, 7, 15, 16, 17, 32, 33, 48, 49], 3) {
+            let l = Layout::row(w, spp).unwrap();
+            let codec = RowCodec::new(l);
+            let spr = codec.samples_per_row();
+
+            // f32
+            let src32 = f32_tile(spr, (w * 37 + spp * 13) as u64);
+            let rb32 = codec.row_bytes(FloatWidth::F32);
+            let mut want32 = vec![0u8; rb32];
+            let mut scratch32 = vec![0u8; rb32];
+            codec
+                .encode_row_from_planar(&src32, &mut want32, &mut scratch32)
+                .unwrap();
+
+            for off in offsets() {
+                let mut enc_buf = vec![PAD; off + rb32 + 9];
+                let mut scr_buf = vec![PAD; off + rb32 + 9];
+                codec
+                    .encode_row_from_planar(&src32, &mut enc_buf[off..], &mut scr_buf[off..])
+                    .unwrap();
+                assert_eq!(&enc_buf[off..off + rb32], &want32[..]);
+                assert!(enc_buf[..off].iter().all(|&b| b == PAD));
+                assert!(enc_buf[off + rb32..].iter().all(|&b| b == PAD));
+                assert!(scr_buf[..off].iter().all(|&b| b == PAD));
+                assert!(scr_buf[off + rb32..].iter().all(|&b| b == PAD));
+
+                let d_off = off % 7;
+                let mut dec_buf = vec![f32::from_bits(F32_PAD); d_off + spr + 5];
+                codec
+                    .decode_row_to_planar(
+                        &enc_buf[off..],
+                        &mut dec_buf[d_off..],
+                        &mut scr_buf[off..],
+                    )
+                    .unwrap();
+                assert_eq!(bits32(&dec_buf[d_off..d_off + spr]), bits32(&src32));
+                assert!(dec_buf[..d_off].iter().all(|v| v.to_bits() == F32_PAD));
+                assert!(
+                    dec_buf[d_off + spr..]
+                        .iter()
+                        .all(|v| v.to_bits() == F32_PAD)
+                );
+
+                let mut dec_ip = vec![f32::from_bits(F32_PAD); d_off + spr + 5];
+                codec
+                    .decode_row_to_planar_in_place(&mut enc_buf[off..], &mut dec_ip[d_off..])
+                    .unwrap();
+                assert_eq!(bits32(&dec_ip[d_off..d_off + spr]), bits32(&src32));
+                assert!(enc_buf[..off].iter().all(|&b| b == PAD));
+                assert!(enc_buf[off + rb32..].iter().all(|&b| b == PAD));
+                assert!(dec_ip[..d_off].iter().all(|v| v.to_bits() == F32_PAD));
+                assert!(dec_ip[d_off + spr..].iter().all(|v| v.to_bits() == F32_PAD));
+            }
+
+            // f64 & f16 (u16) for single-band SIMD paths
+            if spp == 1 {
+                let src64: Vec<f64> = src32.iter().map(|&v| f64::from(v) * 1.5).collect();
+                let rb64 = codec.row_bytes(FloatWidth::F64);
+                let mut want64 = vec![0u8; rb64];
+                let mut scratch64 = vec![0u8; rb64];
+                codec
+                    .encode_row_from_planar(&src64, &mut want64, &mut scratch64)
+                    .unwrap();
+
+                let src16: Vec<u16> = src32.iter().map(|&v| f32_to_f16_bits(v)).collect();
+                let rb16 = codec.row_bytes(FloatWidth::F16);
+                let mut want16 = vec![0u8; rb16];
+                let mut scratch16 = vec![0u8; rb16];
+                codec
+                    .encode_row_from_planar(&src16, &mut want16, &mut scratch16)
+                    .unwrap();
+
+                for off in thin(&offsets(), 4) {
+                    let mut enc64 = vec![PAD; off + rb64 + 7];
+                    let mut scr64 = vec![PAD; off + rb64 + 7];
+                    codec
+                        .encode_row_from_planar(&src64, &mut enc64[off..], &mut scr64[off..])
+                        .unwrap();
+                    assert_eq!(&enc64[off..off + rb64], &want64[..]);
+                    let mut dec64 = vec![f64::from_bits(F64_PAD); 3 + spr + 3];
+                    codec
+                        .decode_row_to_planar_in_place(&mut enc64[off..], &mut dec64[3..])
+                        .unwrap();
+                    assert_eq!(bits64(&dec64[3..3 + spr]), bits64(&src64));
+                    assert!(enc64[..off].iter().all(|&b| b == PAD));
+                    assert!(enc64[off + rb64..].iter().all(|&b| b == PAD));
+                    assert!(dec64[..3].iter().all(|v| v.to_bits() == F64_PAD));
+                    assert!(dec64[3 + spr..].iter().all(|v| v.to_bits() == F64_PAD));
+
+                    let mut enc16 = vec![PAD; off + rb16 + 7];
+                    let mut scr16 = vec![PAD; off + rb16 + 7];
+                    codec
+                        .encode_row_from_planar(&src16, &mut enc16[off..], &mut scr16[off..])
+                        .unwrap();
+                    assert_eq!(&enc16[off..off + rb16], &want16[..]);
+                    let mut dec16 = vec![U16_PAD; 3 + spr + 3];
+                    codec
+                        .decode_row_to_planar_in_place(&mut enc16[off..], &mut dec16[3..])
+                        .unwrap();
+                    assert_eq!(&dec16[3..3 + spr], &src16[..]);
+                    assert!(enc16[..off].iter().all(|&b| b == PAD));
+                    assert!(enc16[off + rb16..].iter().all(|&b| b == PAD));
+                    assert!(dec16[..3].iter().all(|&v| v == U16_PAD));
+                    assert!(dec16[3 + spr..].iter().all(|&v| v == U16_PAD));
+                }
+            }
+        }
+    }
+}

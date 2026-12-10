@@ -438,3 +438,40 @@ fn row_wise_rejects_short_buffers_without_mutating() {
     assert_eq!(codec.encode_row_in_place(&mut short), err);
     assert!(short.iter().all(|&b| b == 0x5A));
 }
+
+#[test]
+fn row_wise_misaligned_subslices_leave_guard_margins_untouched() {
+    const PAD: u8 = 0x6D;
+    for sw in WIDTHS {
+        let bps = sw.bytes();
+        for spp in [1usize, 3, 4] {
+            for w in thin(&[1usize, 7, 15, 16, 17, 32, 33, 48, 49], 3) {
+                for bo in ORDERS {
+                    let l = Layout::row(w, spp).unwrap();
+                    let codec = RowCodec::new(l, sw, bo);
+                    let rb = codec.row_bytes();
+                    let orig = bytes(rb, (w * 53 + spp * 11 + bps) as u64);
+                    let want = ref_encode(&orig, l, sw, bo);
+                    for off in offsets() {
+                        let mut backing = vec![PAD; off + rb + 9];
+                        backing[off..off + rb].copy_from_slice(&orig);
+                        codec.encode_row_in_place(&mut backing[off..]).unwrap();
+                        assert_eq!(
+                            &backing[off..off + rb],
+                            &want[..],
+                            "row encode bps={bps} spp={spp} w={w} {bo:?} off={off}"
+                        );
+                        codec.decode_row_in_place(&mut backing[off..]).unwrap();
+                        assert_eq!(
+                            &backing[off..off + rb],
+                            &orig[..],
+                            "row decode bps={bps} spp={spp} w={w} {bo:?} off={off}"
+                        );
+                        assert!(backing[..off].iter().all(|&b| b == PAD));
+                        assert!(backing[off + rb..].iter().all(|&b| b == PAD));
+                    }
+                }
+            }
+        }
+    }
+}

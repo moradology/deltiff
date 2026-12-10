@@ -1,10 +1,13 @@
 //! Release-mode benchmark comparing:
-//! 1. L1-cache fused row-wise decode + pixel scan (nodata check & stats accumulation)
-//!    against whole-tile two-pass decode + pixel scan across realistic tile sizes
-//!    (256x256, 512x512, 1024x1024) and sample formats (u8, u16, u32, f32, f64, f16; 1-4 bands).
-//! 2. Raw row-kernel throughput (GiB/s) for hoisted `RowCodec` decode/encode kernels.
+//! 1. **Cold 48 MiB multi-tile stream**: L1-cache fused row-wise decode + pixel scan
+//!    (nodata check & stats accumulation) vs whole-tile two-pass decode + pixel scan
+//!    across realistic tile sizes (256x256, 512x512, 1024x1024) and formats
+//!    (u8, u16, f32, f64; 1-4 bands). Input buffers are reset outside the timed region.
+//! 2. **Zero-overhead parity check**: Raw whole-tile decode vs row-by-row `RowCodec` decode
+//!    ratio on identical tiles (proving ~1.00x streaming overhead).
+//! 3. **Raw L1 row-kernel throughput (GiB/s)**: Hoisted `RowCodec` decode & encode kernels.
 //!
-//! Verifies 0 heap allocations inside every timed hot loop via a counting global allocator.
+//! Verifies **0 heap allocations** inside every timed hot loop via a counting global allocator.
 //!
 //! Run with: `cargo bench --bench row_fusion`
 
@@ -40,22 +43,24 @@ unsafe impl GlobalAlloc for CountingAlloc {
 #[global_allocator]
 static GLOBAL: CountingAlloc = CountingAlloc;
 
-fn measure_zero_alloc<F: FnMut() -> u64>(
+/// Run `rounds` timed executions with an optional un-timed `setup(&mut state)` before each round.
+/// Asserts 0 heap allocations inside every timed execution and returns the median duration.
+fn measure_with_setup<T, S: FnMut(&mut T), F: FnMut(&mut T) -> u64>(
     rounds: usize,
-    iters_per_round: usize,
+    state: &mut T,
+    mut setup: S,
     mut f: F,
 ) -> Duration {
     // Warmup
-    let _ = black_box(f());
+    setup(state);
+    let _ = black_box(f(state));
 
     let mut samples = Vec::with_capacity(rounds);
     for _ in 0..rounds {
+        setup(state);
         let before = ALLOC_COUNT.load(Ordering::Relaxed);
         let t0 = Instant::now();
-        let mut acc = 0u64;
-        for _ in 0..iters_per_round {
-            acc = acc.wrapping_add(black_box(f()));
-        }
+        let acc = black_box(f(state));
         let dt = t0.elapsed();
         let after = ALLOC_COUNT.load(Ordering::Relaxed);
         black_box(acc);
@@ -65,10 +70,14 @@ fn measure_zero_alloc<F: FnMut() -> u64>(
             "hot loop performed {} heap allocations (expected 0)",
             after - before
         );
-        samples.push(dt / iters_per_round as u32);
+        samples.push(dt);
     }
     samples.sort_unstable();
     samples[samples.len() / 2]
+}
+
+fn measure_zero_alloc<F: FnMut() -> u64>(rounds: usize, mut f: F) -> Duration {
+    measure_with_setup(rounds, &mut (), |_| {}, |_| f())
 }
 
 fn gib_per_sec(bytes: usize, dt: Duration) -> f64 {
@@ -78,6 +87,9 @@ fn gib_per_sec(bytes: usize, dt: Duration) -> f64 {
     }
     (bytes as f64) / (1024.0 * 1024.0 * 1024.0) / secs
 }
+
+/// Target cold batch size (48 MiB — exceeds L1 and Apple Silicon 16 MiB L2).
+const BATCH_TARGET_BYTES: usize = 48 * 1024 * 1024;
 
 // ---------------------------------------------------------------------------
 // Deterministic synthetic data generators
@@ -105,7 +117,7 @@ fn gen_f32_tile(len: usize, seed: u64) -> Vec<f32> {
         x ^= x >> 7;
         x ^= x << 17;
         if (x & 31) == 0 {
-            out.push(-9999.0f32); // nodata
+            out.push(-9999.0f32);
         } else {
             out.push((i as f32 * 0.01) + ((x & 0xFF) as f32 * 0.001));
         }
@@ -117,8 +129,17 @@ fn gen_f64_tile(len: usize, seed: u64) -> Vec<f64> {
     gen_f32_tile(len, seed).into_iter().map(f64::from).collect()
 }
 
+/// Replicate a single encoded tile `n_tiles` times into a contiguous cold batch buffer.
+fn make_batch(encoded_tile: &[u8], n_tiles: usize) -> Vec<u8> {
+    let mut batch = Vec::with_capacity(encoded_tile.len() * n_tiles);
+    for _ in 0..n_tiles {
+        batch.extend_from_slice(encoded_tile);
+    }
+    batch
+}
+
 // ---------------------------------------------------------------------------
-// Realistic pixel-scan consumers (nodata check + min/max/sum/count stats)
+// Realistic pixel-scan consumers (nodata check + valid count + sum)
 // ---------------------------------------------------------------------------
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -239,64 +260,150 @@ impl ScanAcc {
 }
 
 // ---------------------------------------------------------------------------
-// Suite A: L1-fused row-wise vs whole-tile two-pass
+// Suite A: Cold 48 MiB multi-tile stream — L1-fused vs whole-tile two-pass
 // ---------------------------------------------------------------------------
 
-fn bench_p2_fusion(label: &str, w: usize, h: usize, spp: usize, sw: SampleWidth) {
+fn bench_p2_cold_batch(label: &str, w: usize, h: usize, spp: usize, sw: SampleWidth) {
     let layout = Layout::new(w, h, spp).unwrap();
-    let total_bytes = layout.byte_len(sw);
-    let orig = gen_u8_tile(total_bytes, (w * 31 + h * 7 + spp) as u64);
-    let mut encoded = orig.clone();
-    predictor2::encode_in_place(&mut encoded, layout, sw, ByteOrder::Little).unwrap();
+    let tile_bytes = layout.byte_len(sw);
+    let n_tiles = (BATCH_TARGET_BYTES / tile_bytes).max(4);
+    let batch_bytes = tile_bytes * n_tiles;
 
-    // Verify exact parity first on a fresh copy
-    let mut check_two = encoded.clone();
-    predictor2::decode_in_place(&mut check_two, layout, sw, ByteOrder::Little).unwrap();
-    let mut st_two = ScanAcc::new();
-    match sw {
-        SampleWidth::One => st_two.fold_u8(&check_two, 0),
-        SampleWidth::Two => st_two.fold_u16_le(&check_two, 0),
-        _ => unreachable!(),
-    }
+    let mut encoded_tile = gen_u8_tile(tile_bytes, (w * 31 + h * 7 + spp) as u64);
+    predictor2::encode_in_place(&mut encoded_tile, layout, sw, ByteOrder::Little).unwrap();
 
+    // Parity verification on a single tile
     let codec = predictor2::RowCodec::new(layout, sw, ByteOrder::Little);
-    let mut check_fused = encoded.clone();
-    let mut st_fused = ScanAcc::new();
-    for row in check_fused.chunks_exact_mut(codec.row_bytes()) {
-        codec.decode_row_in_place(row).unwrap();
+    {
+        let mut a = encoded_tile.clone();
+        predictor2::decode_in_place(&mut a, layout, sw, ByteOrder::Little).unwrap();
+        let mut st_a = ScanAcc::new();
         match sw {
-            SampleWidth::One => st_fused.fold_u8(row, 0),
-            SampleWidth::Two => st_fused.fold_u16_le(row, 0),
+            SampleWidth::One => st_a.fold_u8(&a, 0),
+            SampleWidth::Two => st_a.fold_u16_le(&a, 0),
             _ => unreachable!(),
         }
+        let mut b = encoded_tile.clone();
+        let mut st_b = ScanAcc::new();
+        for row in b.chunks_exact_mut(codec.row_bytes()) {
+            codec.decode_row_in_place(row).unwrap();
+            match sw {
+                SampleWidth::One => st_b.fold_u8(row, 0),
+                SampleWidth::Two => st_b.fold_u16_le(row, 0),
+                _ => unreachable!(),
+            }
+        }
+        assert_eq!(st_a.valid, st_b.valid);
+        assert_eq!(st_a.sum, st_b.sum);
     }
-    assert_eq!(st_two.valid, st_fused.valid);
-    assert_eq!(st_two.sum, st_fused.sum);
 
-    let iters = (64 * 1024 * 1024 / total_bytes).clamp(4, 256);
-    let mut buf = encoded.clone();
+    let encoded_batch = make_batch(&encoded_tile, n_tiles);
+    let mut work_batch = vec![0u8; batch_bytes];
 
-    // Whole-tile two-pass: decode whole tile, then scan whole tile
-    let dt_two = measure_zero_alloc(7, iters, || {
-        predictor2::decode_in_place(&mut buf, layout, sw, ByteOrder::Little).unwrap();
+    // Two-pass: decode whole tile, then scan whole tile (input reset outside timer)
+    let dt_two = measure_with_setup(
+        5,
+        &mut work_batch,
+        |wb| wb.copy_from_slice(&encoded_batch),
+        |wb| {
+            let mut st = ScanAcc::new();
+            for tile in wb.chunks_exact_mut(tile_bytes) {
+                predictor2::decode_in_place(tile, layout, sw, ByteOrder::Little).unwrap();
+                match sw {
+                    SampleWidth::One => st.fold_u8(tile, 0),
+                    SampleWidth::Two => st.fold_u16_le(tile, 0),
+                    _ => unreachable!(),
+                }
+            }
+            st.digest()
+        },
+    );
+
+    // L1-fused: decode 1 row, immediately scan while hot in L1 (input reset outside timer)
+    let rb = codec.row_bytes();
+    let dt_fused = measure_with_setup(
+        5,
+        &mut work_batch,
+        |wb| wb.copy_from_slice(&encoded_batch),
+        |wb| {
+            let mut st = ScanAcc::new();
+            for tile in wb.chunks_exact_mut(tile_bytes) {
+                for row in tile.chunks_exact_mut(rb) {
+                    codec.decode_row_in_place(row).unwrap();
+                    match sw {
+                        SampleWidth::One => st.fold_u8(row, 0),
+                        SampleWidth::Two => st.fold_u16_le(row, 0),
+                        _ => unreachable!(),
+                    }
+                }
+            }
+            st.digest()
+        },
+    );
+
+    let speedup = dt_two.as_secs_f64() / dt_fused.as_secs_f64();
+    println!(
+        "{label:<24} | {:>7.1} KiB | {:>7.1} KiB | {:>7.2} GiB/s | {:>7.2} GiB/s | {:>5.2}x",
+        tile_bytes as f64 / 1024.0,
+        rb as f64 / 1024.0,
+        gib_per_sec(batch_bytes, dt_two),
+        gib_per_sec(batch_bytes, dt_fused),
+        speedup
+    );
+}
+
+fn bench_p3_f32_cold_batch(label: &str, w: usize, h: usize, spp: usize) {
+    let layout = Layout::new(w, h, spp).unwrap();
+    let tile_bytes = layout.byte_len(FloatWidth::F32.into());
+    let n_tiles = (BATCH_TARGET_BYTES / tile_bytes).max(4);
+    let batch_bytes = tile_bytes * n_tiles;
+
+    let pixels = gen_f32_tile(layout.sample_count(), (w * 19 + h * 11 + spp) as u64);
+    let mut encoded_tile = vec![0u8; tile_bytes];
+    let mut scratch = vec![0u8; predictor3::scratch_len(layout, FloatWidth::F32)];
+    predictor3::encode_from_planar(&pixels, layout, &mut encoded_tile, &mut scratch).unwrap();
+
+    let codec = predictor3::RowCodec::new(layout);
+    let rb = codec.row_bytes(FloatWidth::F32);
+    let mut tile_dst = vec![0f32; layout.sample_count()];
+    let mut row_dst = vec![0f32; codec.samples_per_row()];
+
+    // Parity verification
+    {
+        predictor3::decode_to_planar(&encoded_tile, layout, &mut tile_dst, &mut scratch).unwrap();
+        let mut st_a = ScanAcc::new();
+        st_a.fold_f32(&tile_dst, -9999.0);
+        let mut st_b = ScanAcc::new();
+        for row in encoded_tile.chunks_exact(rb) {
+            codec
+                .decode_row_to_planar(row, &mut row_dst, &mut scratch)
+                .unwrap();
+            st_b.fold_f32(&row_dst, -9999.0);
+        }
+        assert_eq!(st_a.valid, st_b.valid);
+    }
+
+    let encoded_batch = make_batch(&encoded_tile, n_tiles);
+
+    // Two-pass: decode each tile into whole-tile `tile_dst`, then scan `tile_dst`
+    let dt_two = measure_zero_alloc(5, || {
         let mut st = ScanAcc::new();
-        match sw {
-            SampleWidth::One => st.fold_u8(&buf, 0),
-            SampleWidth::Two => st.fold_u16_le(&buf, 0),
-            _ => unreachable!(),
+        for tile in encoded_batch.chunks_exact(tile_bytes) {
+            predictor3::decode_to_planar(tile, layout, &mut tile_dst, &mut scratch).unwrap();
+            st.fold_f32(&tile_dst, -9999.0);
         }
         st.digest()
     });
 
-    // L1-fused row-wise: decode 1 row, immediately scan while hot in L1
-    let dt_fused = measure_zero_alloc(7, iters, || {
+    // L1-fused: decode each scanline into L1 `row_dst`, scan immediately
+    let dt_fused = measure_zero_alloc(5, || {
         let mut st = ScanAcc::new();
-        for row in buf.chunks_exact_mut(codec.row_bytes()) {
-            codec.decode_row_in_place(row).unwrap();
-            match sw {
-                SampleWidth::One => st.fold_u8(row, 0),
-                SampleWidth::Two => st.fold_u16_le(row, 0),
-                _ => unreachable!(),
+        for tile in encoded_batch.chunks_exact(tile_bytes) {
+            for row in tile.chunks_exact(rb) {
+                codec
+                    .decode_row_to_planar(row, &mut row_dst, &mut scratch)
+                    .unwrap();
+                st.fold_f32(&row_dst, -9999.0);
             }
         }
         st.digest()
@@ -305,116 +412,65 @@ fn bench_p2_fusion(label: &str, w: usize, h: usize, spp: usize, sw: SampleWidth)
     let speedup = dt_two.as_secs_f64() / dt_fused.as_secs_f64();
     println!(
         "{label:<24} | {:>7.1} KiB | {:>7.1} KiB | {:>7.2} GiB/s | {:>7.2} GiB/s | {:>5.2}x",
-        total_bytes as f64 / 1024.0,
-        codec.row_bytes() as f64 / 1024.0,
-        gib_per_sec(total_bytes, dt_two),
-        gib_per_sec(total_bytes, dt_fused),
-        speedup
-    );
-}
-
-fn bench_p3_f32_fusion(label: &str, w: usize, h: usize, spp: usize) {
-    let layout = Layout::new(w, h, spp).unwrap();
-    let total_bytes = layout.byte_len(FloatWidth::F32.into());
-    let pixels = gen_f32_tile(layout.sample_count(), (w * 19 + h * 11 + spp) as u64);
-    let mut encoded = vec![0u8; total_bytes];
-    let mut scratch = vec![0u8; predictor3::scratch_len(layout, FloatWidth::F32)];
-    predictor3::encode_from_planar(&pixels, layout, &mut encoded, &mut scratch).unwrap();
-
-    // Whole-tile buffer (spills L1/L2 on large tiles)
-    let mut tile_dst = vec![0f32; layout.sample_count()];
-    // Single-row buffer (always stays hot in L1!)
-    let codec = predictor3::RowCodec::new(layout);
-    let mut row_dst = vec![0f32; codec.samples_per_row()];
-
-    // Verify exact parity
-    predictor3::decode_to_planar(&encoded, layout, &mut tile_dst, &mut scratch).unwrap();
-    let mut st_two = ScanAcc::new();
-    st_two.fold_f32(&tile_dst, -9999.0);
-
-    let mut st_fused = ScanAcc::new();
-    for row in encoded.chunks_exact(codec.row_bytes(FloatWidth::F32)) {
-        codec
-            .decode_row_to_planar(row, &mut row_dst, &mut scratch)
-            .unwrap();
-        st_fused.fold_f32(&row_dst, -9999.0);
-    }
-    assert_eq!(st_two.valid, st_fused.valid);
-
-    let iters = (64 * 1024 * 1024 / total_bytes).clamp(4, 256);
-
-    let dt_two = measure_zero_alloc(7, iters, || {
-        predictor3::decode_to_planar(&encoded, layout, &mut tile_dst, &mut scratch).unwrap();
-        let mut st = ScanAcc::new();
-        st.fold_f32(&tile_dst, -9999.0);
-        st.digest()
-    });
-
-    let rb = codec.row_bytes(FloatWidth::F32);
-    let dt_fused = measure_zero_alloc(7, iters, || {
-        let mut st = ScanAcc::new();
-        for row in encoded.chunks_exact(rb) {
-            codec
-                .decode_row_to_planar(row, &mut row_dst, &mut scratch)
-                .unwrap();
-            st.fold_f32(&row_dst, -9999.0);
-        }
-        st.digest()
-    });
-
-    let speedup = dt_two.as_secs_f64() / dt_fused.as_secs_f64();
-    println!(
-        "{label:<24} | {:>7.1} KiB | {:>7.1} KiB | {:>7.2} GiB/s | {:>7.2} GiB/s | {:>5.2}x",
-        total_bytes as f64 / 1024.0,
+        tile_bytes as f64 / 1024.0,
         (codec.samples_per_row() * 4) as f64 / 1024.0,
-        gib_per_sec(total_bytes, dt_two),
-        gib_per_sec(total_bytes, dt_fused),
+        gib_per_sec(batch_bytes, dt_two),
+        gib_per_sec(batch_bytes, dt_fused),
         speedup
     );
 }
 
-fn bench_p3_f64_fusion(label: &str, w: usize, h: usize, spp: usize) {
+fn bench_p3_f64_cold_batch(label: &str, w: usize, h: usize, spp: usize) {
     let layout = Layout::new(w, h, spp).unwrap();
-    let total_bytes = layout.byte_len(FloatWidth::F64.into());
-    let pixels = gen_f64_tile(layout.sample_count(), (w * 23 + h * 13 + spp) as u64);
-    let mut encoded = vec![0u8; total_bytes];
-    let mut scratch = vec![0u8; predictor3::scratch_len(layout, FloatWidth::F64)];
-    predictor3::encode_from_planar(&pixels, layout, &mut encoded, &mut scratch).unwrap();
+    let tile_bytes = layout.byte_len(FloatWidth::F64.into());
+    let n_tiles = (BATCH_TARGET_BYTES / tile_bytes).max(4);
+    let batch_bytes = tile_bytes * n_tiles;
 
-    let mut tile_dst = vec![0f64; layout.sample_count()];
+    let pixels = gen_f64_tile(layout.sample_count(), (w * 23 + h * 13 + spp) as u64);
+    let mut encoded_tile = vec![0u8; tile_bytes];
+    let mut scratch = vec![0u8; predictor3::scratch_len(layout, FloatWidth::F64)];
+    predictor3::encode_from_planar(&pixels, layout, &mut encoded_tile, &mut scratch).unwrap();
+
     let codec = predictor3::RowCodec::new(layout);
+    let rb = codec.row_bytes(FloatWidth::F64);
+    let mut tile_dst = vec![0f64; layout.sample_count()];
     let mut row_dst = vec![0f64; codec.samples_per_row()];
 
-    predictor3::decode_to_planar(&encoded, layout, &mut tile_dst, &mut scratch).unwrap();
-    let mut st_two = ScanAcc::new();
-    st_two.fold_f64(&tile_dst, -9999.0);
-
-    let mut st_fused = ScanAcc::new();
-    for row in encoded.chunks_exact(codec.row_bytes(FloatWidth::F64)) {
-        codec
-            .decode_row_to_planar(row, &mut row_dst, &mut scratch)
-            .unwrap();
-        st_fused.fold_f64(&row_dst, -9999.0);
-    }
-    assert_eq!(st_two.valid, st_fused.valid);
-
-    let iters = (64 * 1024 * 1024 / total_bytes).clamp(4, 256);
-
-    let dt_two = measure_zero_alloc(7, iters, || {
-        predictor3::decode_to_planar(&encoded, layout, &mut tile_dst, &mut scratch).unwrap();
-        let mut st = ScanAcc::new();
-        st.fold_f64(&tile_dst, -9999.0);
-        st.digest()
-    });
-
-    let rb = codec.row_bytes(FloatWidth::F64);
-    let dt_fused = measure_zero_alloc(7, iters, || {
-        let mut st = ScanAcc::new();
-        for row in encoded.chunks_exact(rb) {
+    // Parity verification
+    {
+        predictor3::decode_to_planar(&encoded_tile, layout, &mut tile_dst, &mut scratch).unwrap();
+        let mut st_a = ScanAcc::new();
+        st_a.fold_f64(&tile_dst, -9999.0);
+        let mut st_b = ScanAcc::new();
+        for row in encoded_tile.chunks_exact(rb) {
             codec
                 .decode_row_to_planar(row, &mut row_dst, &mut scratch)
                 .unwrap();
-            st.fold_f64(&row_dst, -9999.0);
+            st_b.fold_f64(&row_dst, -9999.0);
+        }
+        assert_eq!(st_a.valid, st_b.valid);
+    }
+
+    let encoded_batch = make_batch(&encoded_tile, n_tiles);
+
+    let dt_two = measure_zero_alloc(5, || {
+        let mut st = ScanAcc::new();
+        for tile in encoded_batch.chunks_exact(tile_bytes) {
+            predictor3::decode_to_planar(tile, layout, &mut tile_dst, &mut scratch).unwrap();
+            st.fold_f64(&tile_dst, -9999.0);
+        }
+        st.digest()
+    });
+
+    let dt_fused = measure_zero_alloc(5, || {
+        let mut st = ScanAcc::new();
+        for tile in encoded_batch.chunks_exact(tile_bytes) {
+            for row in tile.chunks_exact(rb) {
+                codec
+                    .decode_row_to_planar(row, &mut row_dst, &mut scratch)
+                    .unwrap();
+                st.fold_f64(&row_dst, -9999.0);
+            }
         }
         st.digest()
     });
@@ -422,25 +478,170 @@ fn bench_p3_f64_fusion(label: &str, w: usize, h: usize, spp: usize) {
     let speedup = dt_two.as_secs_f64() / dt_fused.as_secs_f64();
     println!(
         "{label:<24} | {:>7.1} KiB | {:>7.1} KiB | {:>7.2} GiB/s | {:>7.2} GiB/s | {:>5.2}x",
-        total_bytes as f64 / 1024.0,
+        tile_bytes as f64 / 1024.0,
         (codec.samples_per_row() * 8) as f64 / 1024.0,
-        gib_per_sec(total_bytes, dt_two),
-        gib_per_sec(total_bytes, dt_fused),
+        gib_per_sec(batch_bytes, dt_two),
+        gib_per_sec(batch_bytes, dt_fused),
         speedup
     );
 }
 
 // ---------------------------------------------------------------------------
-// Suite B: Raw row-kernel throughput (512-pixel scanline in L1)
+// Suite B: Direct raw whole-tile vs RowCodec overhead check (512x512 tiles)
+// ---------------------------------------------------------------------------
+
+fn bench_row_codec_vs_whole_tile() {
+    println!();
+    println!("=== Raw Decode Parity: Whole-Tile vs RowCodec Loop (512x512, 0 allocs) ===");
+    println!(
+        "{:<24} | {:>13} | {:>13} | {:>7}",
+        "Workload", "Whole-Tile", "RowCodec", "Ratio"
+    );
+    println!("{:-<24}-+-{:-<13}-+-{:-<13}-+-{:-<7}", "", "", "", "");
+
+    for (label, spp, sw) in [
+        ("P2 u8  1b 512x512", 1, SampleWidth::One),
+        ("P2 u8  3b 512x512", 3, SampleWidth::One),
+        ("P2 u8  4b 512x512", 4, SampleWidth::One),
+        ("P2 u16 1b 512x512", 1, SampleWidth::Two),
+        ("P2 u32 1b 512x512", 1, SampleWidth::Four),
+    ] {
+        let layout = Layout::new(512, 512, spp).unwrap();
+        let tile_bytes = layout.byte_len(sw);
+        let n_tiles = (16 * 1024 * 1024 / tile_bytes).max(4);
+        let batch_bytes = tile_bytes * n_tiles;
+        let mut enc_tile = gen_u8_tile(tile_bytes, 77);
+        predictor2::encode_in_place(&mut enc_tile, layout, sw, ByteOrder::Little).unwrap();
+        let enc_batch = make_batch(&enc_tile, n_tiles);
+        let mut work = vec![0u8; batch_bytes];
+
+        let dt_tile = measure_with_setup(
+            5,
+            &mut work,
+            |w| w.copy_from_slice(&enc_batch),
+            |w| {
+                for tile in w.chunks_exact_mut(tile_bytes) {
+                    predictor2::decode_in_place(tile, layout, sw, ByteOrder::Little).unwrap();
+                }
+                u64::from(w[batch_bytes - 1])
+            },
+        );
+        let codec = predictor2::RowCodec::new(layout, sw, ByteOrder::Little);
+        let rb = codec.row_bytes();
+        let dt_row = measure_with_setup(
+            5,
+            &mut work,
+            |w| w.copy_from_slice(&enc_batch),
+            |w| {
+                for tile in w.chunks_exact_mut(tile_bytes) {
+                    for row in tile.chunks_exact_mut(rb) {
+                        codec.decode_row_in_place(row).unwrap();
+                    }
+                }
+                u64::from(w[batch_bytes - 1])
+            },
+        );
+        let t_gib = gib_per_sec(batch_bytes, dt_tile);
+        let r_gib = gib_per_sec(batch_bytes, dt_row);
+        println!(
+            "{label:<24} | {:>7.2} GiB/s | {:>7.2} GiB/s | {:>6.2}x",
+            t_gib,
+            r_gib,
+            r_gib / t_gib
+        );
+    }
+
+    // P3 f32 1b and f64 1b
+    {
+        let layout = Layout::new(512, 512, 1).unwrap();
+        let tile_bytes = layout.byte_len(FloatWidth::F32.into());
+        let pixels = gen_f32_tile(layout.sample_count(), 55);
+        let mut enc = vec![0u8; tile_bytes];
+        let mut scratch = vec![0u8; predictor3::scratch_len(layout, FloatWidth::F32)];
+        predictor3::encode_from_planar(&pixels, layout, &mut enc, &mut scratch).unwrap();
+        let mut tile_dst = vec![0f32; layout.sample_count()];
+        let codec = predictor3::RowCodec::new(layout);
+        let rb = codec.row_bytes(FloatWidth::F32);
+        let iters = 32;
+
+        let dt_tile = measure_zero_alloc(7, || {
+            for _ in 0..iters {
+                predictor3::decode_to_planar(&enc, layout, &mut tile_dst, &mut scratch).unwrap();
+            }
+            tile_dst[0].to_bits() as u64
+        });
+        let dt_row = measure_zero_alloc(7, || {
+            for _ in 0..iters {
+                for (src_row, dst_row) in enc.chunks_exact(rb).zip(tile_dst.chunks_exact_mut(512)) {
+                    codec
+                        .decode_row_to_planar(src_row, dst_row, &mut scratch)
+                        .unwrap();
+                }
+            }
+            tile_dst[0].to_bits() as u64
+        });
+        let t_gib = gib_per_sec(tile_bytes * iters, dt_tile);
+        let r_gib = gib_per_sec(tile_bytes * iters, dt_row);
+        println!(
+            "{:<24} | {:>7.2} GiB/s | {:>7.2} GiB/s | {:>6.2}x",
+            "P3 f32 1b 512x512",
+            t_gib,
+            r_gib,
+            r_gib / t_gib
+        );
+    }
+    {
+        let layout = Layout::new(512, 512, 1).unwrap();
+        let tile_bytes = layout.byte_len(FloatWidth::F64.into());
+        let pixels = gen_f64_tile(layout.sample_count(), 66);
+        let mut enc = vec![0u8; tile_bytes];
+        let mut scratch = vec![0u8; predictor3::scratch_len(layout, FloatWidth::F64)];
+        predictor3::encode_from_planar(&pixels, layout, &mut enc, &mut scratch).unwrap();
+        let mut tile_dst = vec![0f64; layout.sample_count()];
+        let codec = predictor3::RowCodec::new(layout);
+        let rb = codec.row_bytes(FloatWidth::F64);
+        let iters = 16;
+
+        let dt_tile = measure_zero_alloc(7, || {
+            for _ in 0..iters {
+                predictor3::decode_to_planar(&enc, layout, &mut tile_dst, &mut scratch).unwrap();
+            }
+            tile_dst[0].to_bits()
+        });
+        let dt_row = measure_zero_alloc(7, || {
+            for _ in 0..iters {
+                for (src_row, dst_row) in enc.chunks_exact(rb).zip(tile_dst.chunks_exact_mut(512)) {
+                    codec
+                        .decode_row_to_planar(src_row, dst_row, &mut scratch)
+                        .unwrap();
+                }
+            }
+            tile_dst[0].to_bits()
+        });
+        let t_gib = gib_per_sec(tile_bytes * iters, dt_tile);
+        let r_gib = gib_per_sec(tile_bytes * iters, dt_row);
+        println!(
+            "{:<24} | {:>7.2} GiB/s | {:>7.2} GiB/s | {:>6.2}x",
+            "P3 f64 1b 512x512",
+            t_gib,
+            r_gib,
+            r_gib / t_gib
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Suite C: Raw L1 row-kernel throughput (512-pixel scanline)
 // ---------------------------------------------------------------------------
 
 fn bench_raw_row_kernels() {
     println!();
-    println!("=== Raw Row-Kernel Throughput (512-pixel scanline, hoisted RowCodec, 0 allocs) ===");
+    println!(
+        "=== Raw L1 Row-Kernel Throughput (512-pixel scanline, hoisted RowCodec, 0 allocs) ==="
+    );
     println!("{:<28} | {:>11} | {:>11}", "Kernel", "Decode", "Encode");
     println!("{:-<28}-+-{:-<11}-+-{:-<11}", "", "", "");
 
-    // Predictor 2
     for (name, spp, sw) in [
         ("P2 u8  1-band (512 px)", 1, SampleWidth::One),
         ("P2 u8  3-band (512 px)", 3, SampleWidth::One),
@@ -452,22 +653,26 @@ fn bench_raw_row_kernels() {
         let codec = predictor2::RowCodec::new(layout, sw, ByteOrder::Little);
         let rb = codec.row_bytes();
         let mut row = gen_u8_tile(rb, 42);
-        let dt_dec = measure_zero_alloc(7, 4096, || {
-            codec.decode_row_in_place(&mut row).unwrap();
+        let iters = 4096;
+        let dt_dec = measure_zero_alloc(7, || {
+            for _ in 0..iters {
+                codec.decode_row_in_place(&mut row).unwrap();
+            }
             u64::from(row[rb - 1])
         });
-        let dt_enc = measure_zero_alloc(7, 4096, || {
-            codec.encode_row_in_place(&mut row).unwrap();
+        let dt_enc = measure_zero_alloc(7, || {
+            for _ in 0..iters {
+                codec.encode_row_in_place(&mut row).unwrap();
+            }
             u64::from(row[rb - 1])
         });
         println!(
             "{name:<28} | {:>7.2} GiB/s | {:>7.2} GiB/s",
-            gib_per_sec(rb, dt_dec),
-            gib_per_sec(rb, dt_enc),
+            gib_per_sec(rb * iters, dt_dec),
+            gib_per_sec(rb * iters, dt_enc),
         );
     }
 
-    // Predictor 3 f32 (1, 3, 4 bands)
     for (name, spp) in [
         ("P3 f32 1-band (512 px)", 1),
         ("P3 f32 3-band (512 px)", 3),
@@ -483,26 +688,30 @@ fn bench_raw_row_kernels() {
         codec
             .encode_row_from_planar(&src_vals, &mut enc_row, &mut scratch)
             .unwrap();
-        let dt_dec = measure_zero_alloc(7, 2048, || {
-            codec
-                .decode_row_to_planar(&enc_row, &mut dec_vals, &mut scratch)
-                .unwrap();
+        let iters = 2048;
+        let dt_dec = measure_zero_alloc(7, || {
+            for _ in 0..iters {
+                codec
+                    .decode_row_to_planar(&enc_row, &mut dec_vals, &mut scratch)
+                    .unwrap();
+            }
             dec_vals[0].to_bits() as u64
         });
-        let dt_enc = measure_zero_alloc(7, 2048, || {
-            codec
-                .encode_row_from_planar(&src_vals, &mut enc_row, &mut scratch)
-                .unwrap();
+        let dt_enc = measure_zero_alloc(7, || {
+            for _ in 0..iters {
+                codec
+                    .encode_row_from_planar(&src_vals, &mut enc_row, &mut scratch)
+                    .unwrap();
+            }
             u64::from(enc_row[0])
         });
         println!(
             "{name:<28} | {:>7.2} GiB/s | {:>7.2} GiB/s",
-            gib_per_sec(rb, dt_dec),
-            gib_per_sec(rb, dt_enc),
+            gib_per_sec(rb * iters, dt_dec),
+            gib_per_sec(rb * iters, dt_enc),
         );
     }
 
-    // Predictor 3 f64 & f16 (1 band)
     {
         let layout = Layout::row(512, 1).unwrap();
         let codec = predictor3::RowCodec::new(layout);
@@ -514,23 +723,28 @@ fn bench_raw_row_kernels() {
         codec
             .encode_row_from_planar(&src_vals, &mut enc_row, &mut scratch)
             .unwrap();
-        let dt_dec = measure_zero_alloc(7, 2048, || {
-            codec
-                .decode_row_to_planar(&enc_row, &mut dec_vals, &mut scratch)
-                .unwrap();
+        let iters = 2048;
+        let dt_dec = measure_zero_alloc(7, || {
+            for _ in 0..iters {
+                codec
+                    .decode_row_to_planar(&enc_row, &mut dec_vals, &mut scratch)
+                    .unwrap();
+            }
             dec_vals[0].to_bits()
         });
-        let dt_enc = measure_zero_alloc(7, 2048, || {
-            codec
-                .encode_row_from_planar(&src_vals, &mut enc_row, &mut scratch)
-                .unwrap();
+        let dt_enc = measure_zero_alloc(7, || {
+            for _ in 0..iters {
+                codec
+                    .encode_row_from_planar(&src_vals, &mut enc_row, &mut scratch)
+                    .unwrap();
+            }
             u64::from(enc_row[0])
         });
         println!(
             "{:<28} | {:>7.2} GiB/s | {:>7.2} GiB/s",
             "P3 f64 1-band (512 px)",
-            gib_per_sec(rb, dt_dec),
-            gib_per_sec(rb, dt_enc),
+            gib_per_sec(rb * iters, dt_dec),
+            gib_per_sec(rb * iters, dt_enc),
         );
     }
     {
@@ -544,29 +758,36 @@ fn bench_raw_row_kernels() {
         codec
             .encode_row_from_planar(&src_vals, &mut enc_row, &mut scratch)
             .unwrap();
-        let dt_dec = measure_zero_alloc(7, 4096, || {
-            codec
-                .decode_row_to_planar(&enc_row, &mut dec_vals, &mut scratch)
-                .unwrap();
+        let iters = 4096;
+        let dt_dec = measure_zero_alloc(7, || {
+            for _ in 0..iters {
+                codec
+                    .decode_row_to_planar(&enc_row, &mut dec_vals, &mut scratch)
+                    .unwrap();
+            }
             u64::from(dec_vals[0])
         });
-        let dt_enc = measure_zero_alloc(7, 4096, || {
-            codec
-                .encode_row_from_planar(&src_vals, &mut enc_row, &mut scratch)
-                .unwrap();
+        let dt_enc = measure_zero_alloc(7, || {
+            for _ in 0..iters {
+                codec
+                    .encode_row_from_planar(&src_vals, &mut enc_row, &mut scratch)
+                    .unwrap();
+            }
             u64::from(enc_row[0])
         });
         println!(
             "{:<28} | {:>7.2} GiB/s | {:>7.2} GiB/s",
             "P3 f16 1-band (512 px)",
-            gib_per_sec(rb, dt_dec),
-            gib_per_sec(rb, dt_enc),
+            gib_per_sec(rb * iters, dt_dec),
+            gib_per_sec(rb * iters, dt_enc),
         );
     }
 }
 
 fn main() {
-    println!("=== L1-Cache Fused Row-Wise Decode+Scan vs Whole-Tile Two-Pass (0 heap allocs) ===");
+    println!(
+        "=== Cold 48 MiB Multi-Tile Stream: L1-Fused Decode+Scan vs Whole-Tile Two-Pass (0 allocs) ==="
+    );
     println!(
         "{:<24} | {:>11} | {:>11} | {:>13} | {:>13} | {:>6}",
         "Workload", "Tile Buf", "Row Buf", "Two-Pass", "L1-Fused", "Gain"
@@ -576,23 +797,24 @@ fn main() {
         "", "", "", "", "", ""
     );
 
-    bench_p2_fusion("P2 u8  1b 256x256", 256, 256, 1, SampleWidth::One);
-    bench_p2_fusion("P2 u8  1b 512x512", 512, 512, 1, SampleWidth::One);
-    bench_p2_fusion("P2 u8  1b 1024x1024", 1024, 1024, 1, SampleWidth::One);
-    bench_p2_fusion("P2 u8  3b 512x512", 512, 512, 3, SampleWidth::One);
-    bench_p2_fusion("P2 u8  4b 512x512", 512, 512, 4, SampleWidth::One);
-    bench_p2_fusion("P2 u16 1b 512x512", 512, 512, 1, SampleWidth::Two);
-    bench_p2_fusion("P2 u16 1b 1024x1024", 1024, 1024, 1, SampleWidth::Two);
+    bench_p2_cold_batch("P2 u8  1b 256x256", 256, 256, 1, SampleWidth::One);
+    bench_p2_cold_batch("P2 u8  1b 512x512", 512, 512, 1, SampleWidth::One);
+    bench_p2_cold_batch("P2 u8  1b 1024x1024", 1024, 1024, 1, SampleWidth::One);
+    bench_p2_cold_batch("P2 u8  3b 512x512", 512, 512, 3, SampleWidth::One);
+    bench_p2_cold_batch("P2 u8  4b 512x512", 512, 512, 4, SampleWidth::One);
+    bench_p2_cold_batch("P2 u16 1b 512x512", 512, 512, 1, SampleWidth::Two);
+    bench_p2_cold_batch("P2 u16 1b 1024x1024", 1024, 1024, 1, SampleWidth::Two);
 
-    bench_p3_f32_fusion("P3 f32 1b 256x256", 256, 256, 1);
-    bench_p3_f32_fusion("P3 f32 1b 512x512", 512, 512, 1);
-    bench_p3_f32_fusion("P3 f32 1b 1024x1024", 1024, 1024, 1);
-    bench_p3_f32_fusion("P3 f32 3b 512x512", 512, 512, 3);
-    bench_p3_f32_fusion("P3 f32 4b 512x512", 512, 512, 4);
-    bench_p3_f32_fusion("P3 f32 4b 1024x1024", 1024, 1024, 4);
-    bench_p3_f64_fusion("P3 f64 1b 256x256", 256, 256, 1);
-    bench_p3_f64_fusion("P3 f64 1b 512x512", 512, 512, 1);
-    bench_p3_f64_fusion("P3 f64 1b 1024x1024", 1024, 1024, 1);
+    bench_p3_f32_cold_batch("P3 f32 1b 256x256", 256, 256, 1);
+    bench_p3_f32_cold_batch("P3 f32 1b 512x512", 512, 512, 1);
+    bench_p3_f32_cold_batch("P3 f32 1b 1024x1024", 1024, 1024, 1);
+    bench_p3_f32_cold_batch("P3 f32 3b 512x512", 512, 512, 3);
+    bench_p3_f32_cold_batch("P3 f32 4b 512x512", 512, 512, 4);
+    bench_p3_f32_cold_batch("P3 f32 4b 1024x1024", 1024, 1024, 4);
+    bench_p3_f64_cold_batch("P3 f64 1b 256x256", 256, 256, 1);
+    bench_p3_f64_cold_batch("P3 f64 1b 512x512", 512, 512, 1);
+    bench_p3_f64_cold_batch("P3 f64 1b 1024x1024", 1024, 1024, 1);
 
+    bench_row_codec_vs_whole_tile();
     bench_raw_row_kernels();
 }

@@ -425,14 +425,11 @@ fn decode_row_in_place_strided<T: FloatSample>(
     }
 }
 
-/// Shuffle one little-endian chunky row `src_chunky` into MSB-first planes in `scratch`, then
-/// difference the planes into `dst`. `src_chunky` and `dst` may be separate slices.
-#[inline]
-fn encode_row_from_chunky<const B: usize>(
+/// Shuffle one little-endian chunky row `src_chunky` into MSB-first byte planes in `scratch`.
+#[inline(always)]
+fn shuffle_to_scratch<const B: usize>(
     src_chunky: &[u8],
-    dst: &mut [u8],
     scratch: &mut [u8],
-    spp: usize,
     simd: Option<SimdToken>,
 ) {
     let spr = src_chunky.len() / B;
@@ -459,6 +456,19 @@ fn encode_row_from_chunky<const B: usize>(
         }
         _ => unreachable!(),
     }
+}
+
+/// Shuffle one little-endian chunky row `src_chunky` into MSB-first planes in `scratch`, then
+/// difference the planes into `dst`. `src_chunky` and `dst` may be separate slices.
+#[inline]
+fn encode_row_from_chunky<const B: usize>(
+    src_chunky: &[u8],
+    dst: &mut [u8],
+    scratch: &mut [u8],
+    spp: usize,
+    simd: Option<SimdToken>,
+) {
+    shuffle_to_scratch::<B>(src_chunky, scratch, simd);
     diff_bytes_from(scratch, dst, spp, simd);
 }
 
@@ -470,30 +480,7 @@ fn encode_row_chunky<const B: usize>(
     spp: usize,
     simd: Option<SimdToken>,
 ) {
-    let spr = row.len() / B;
-    match B {
-        2 => {
-            let (a, b) = scratch.split_at_mut(spr);
-            shuffle2_msb_first(row, [a, b], simd);
-        }
-        4 => {
-            let (a, rest) = scratch.split_at_mut(spr);
-            let (b, rest) = rest.split_at_mut(spr);
-            let (c, d) = rest.split_at_mut(spr);
-            shuffle4_msb_first(row, [a, b, c, d], simd);
-        }
-        8 => {
-            let (p0, rest) = scratch.split_at_mut(spr);
-            let (p1, rest) = rest.split_at_mut(spr);
-            let (p2, rest) = rest.split_at_mut(spr);
-            let (p3, rest) = rest.split_at_mut(spr);
-            let (p4, rest) = rest.split_at_mut(spr);
-            let (p5, rest) = rest.split_at_mut(spr);
-            let (p6, p7) = rest.split_at_mut(spr);
-            shuffle8_msb_first(row, [p0, p1, p2, p3, p4, p5, p6, p7], simd);
-        }
-        _ => unreachable!(),
-    }
+    shuffle_to_scratch::<B>(row, scratch, simd);
     diff_bytes_from(scratch, row, spp, simd);
 }
 

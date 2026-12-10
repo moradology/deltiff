@@ -231,7 +231,7 @@ fn row_kernels_on_misaligned_subslices_match_scalar() {
     };
     for off in 0..32usize {
         for len in [15usize, 16, 17, 31, 32, 33, 47, 48, 49, 63, 64, 65, 96, 129] {
-            let backing = bytes(off + len * 24 + 8, (off * 1000 + len) as u64);
+            let backing = bytes(off + len * 32 + 8, (off * 1000 + len) as u64);
 
             let (mut a, mut b) = (backing.clone(), backing.clone());
             prefix_sum_stride1(&mut a[off..off + len], Some(tok));
@@ -243,6 +243,11 @@ fn row_kernels_on_misaligned_subslices_match_scalar() {
             prefix_sum_scalar(&mut b[off..off + len * 3], 3);
             assert_eq!(a, b, "prefix3 off={off} len={len}");
 
+            let (mut a, mut b) = (backing.clone(), backing.clone());
+            prefix_sum_stride4(&mut a[off..off + len * 4], Some(tok));
+            prefix_sum_scalar(&mut b[off..off + len * 4], 4);
+            assert_eq!(a, b, "prefix4 off={off} len={len}");
+
             for sw in [
                 SampleWidth::One,
                 SampleWidth::Two,
@@ -250,7 +255,7 @@ fn row_kernels_on_misaligned_subslices_match_scalar() {
                 SampleWidth::Eight,
             ] {
                 let bps = sw.bytes();
-                for spp in [1usize, 3] {
+                for spp in [1usize, 3, 4] {
                     let r = off..off + len * bps * spp;
                     for bo in [ByteOrder::Little, ByteOrder::Big] {
                         let (mut a, mut b) = (backing.clone(), backing.clone());
@@ -298,6 +303,119 @@ fn row_kernels_on_misaligned_subslices_match_scalar() {
                     bits(&c[band]),
                     "unshuffle3 off={off} len={len}"
                 );
+            }
+
+            // f32 stride-4 on misaligned planes with untouched guard margins
+            let w4 = len / 4;
+            let planes4: [&[u8]; 4] =
+                std::array::from_fn(|k| &backing[off + k * w4 * 4..off + (k + 1) * w4 * 4]);
+            const F32_GUARD: u32 = 0xDEAD_BEEF;
+            let mut s4 = [
+                vec![f32::from_bits(F32_GUARD); 3 + w4 + 3],
+                vec![f32::from_bits(F32_GUARD); 3 + w4 + 3],
+                vec![f32::from_bits(F32_GUARD); 3 + w4 + 3],
+                vec![f32::from_bits(F32_GUARD); 3 + w4 + 3],
+            ];
+            let mut c4 = [
+                vec![0f32; w4],
+                vec![0f32; w4],
+                vec![0f32; w4],
+                vec![0f32; w4],
+            ];
+            {
+                let [o0, o1, o2, o3] = &mut s4;
+                unshuffle_row_f32_stride4(
+                    planes4,
+                    [
+                        &mut o0[3..3 + w4],
+                        &mut o1[3..3 + w4],
+                        &mut o2[3..3 + w4],
+                        &mut o3[3..3 + w4],
+                    ],
+                    Some(tok),
+                );
+                let [c0, c1, c2, c3] = &mut c4;
+                unshuffle_row_f32_stride4(planes4, [c0, c1, c2, c3], None);
+            }
+            for band in 0..4 {
+                assert_eq!(
+                    bits(&s4[band][3..3 + w4]),
+                    bits(&c4[band]),
+                    "unshuffle4 off={off} len={len}"
+                );
+                assert!(s4[band][..3].iter().all(|v| v.to_bits() == F32_GUARD));
+                assert!(s4[band][3 + w4..].iter().all(|v| v.to_bits() == F32_GUARD));
+            }
+
+            // u16 (f16) stride-1 unshuffle + shuffle2 on misaligned subslices with guard margins
+            const U8_GUARD: u8 = 0x5A;
+            const U16_GUARD: u16 = 0xBEEF;
+            let planes2: [&[u8]; 2] =
+                [&backing[off..off + len], &backing[off + len..off + 2 * len]];
+            let mut u16_simd = vec![U16_GUARD; 3 + len + 3];
+            let mut u16_scalar = vec![0u16; len];
+            unshuffle_row_u16_stride1(planes2, &mut u16_simd[3..3 + len], Some(tok));
+            unshuffle_row_u16_stride1(planes2, &mut u16_scalar, None);
+            assert_eq!(
+                &u16_simd[3..3 + len],
+                &u16_scalar[..],
+                "unshuffle_u16 off={off} len={len}"
+            );
+            assert!(u16_simd[..3].iter().all(|&v| v == U16_GUARD));
+            assert!(u16_simd[3 + len..].iter().all(|&v| v == U16_GUARD));
+
+            let src2 = &backing[off..off + len * 2];
+            let (mut s2a, mut s2b) = (vec![U8_GUARD; 3 + len + 3], vec![U8_GUARD; 3 + len + 3]);
+            let (mut c2a, mut c2b) = (vec![0u8; len], vec![0u8; len]);
+            shuffle2_msb_first(
+                src2,
+                [&mut s2a[3..3 + len], &mut s2b[3..3 + len]],
+                Some(tok),
+            );
+            shuffle2_msb_first(src2, [&mut c2a, &mut c2b], None);
+            assert_eq!(&s2a[3..3 + len], &c2a[..], "shuffle2 a off={off} len={len}");
+            assert_eq!(&s2b[3..3 + len], &c2b[..], "shuffle2 b off={off} len={len}");
+            assert!(s2a[..3].iter().all(|&b| b == U8_GUARD));
+            assert!(s2a[3 + len..].iter().all(|&b| b == U8_GUARD));
+            assert!(s2b[..3].iter().all(|&b| b == U8_GUARD));
+            assert!(s2b[3 + len..].iter().all(|&b| b == U8_GUARD));
+
+            // f64 stride-1 unshuffle + shuffle8 on misaligned subslices with guard margins
+            const F64_GUARD: u64 = 0xDEAD_BEEF_CAFE_BABE;
+            let planes8: [&[u8]; 8] =
+                std::array::from_fn(|k| &backing[off + k * len..off + (k + 1) * len]);
+            let mut f64_simd = vec![f64::from_bits(F64_GUARD); 3 + len + 3];
+            let mut f64_scalar = vec![0f64; len];
+            unshuffle_row_f64_stride1(planes8, &mut f64_simd[3..3 + len], Some(tok));
+            unshuffle_row_f64_stride1(planes8, &mut f64_scalar, None);
+            let bits64 = |v: &[f64]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+            assert_eq!(
+                bits64(&f64_simd[3..3 + len]),
+                bits64(&f64_scalar),
+                "unshuffle_f64 off={off} len={len}"
+            );
+            assert!(f64_simd[..3].iter().all(|v| v.to_bits() == F64_GUARD));
+            assert!(f64_simd[3 + len..].iter().all(|v| v.to_bits() == F64_GUARD));
+
+            let src8 = &backing[off..off + len * 8];
+            let mut s8 = vec![vec![U8_GUARD; 3 + len + 3]; 8];
+            let mut c8 = vec![vec![0u8; len]; 8];
+            {
+                let mut it = s8.iter_mut().map(|v| &mut v[3..3 + len]);
+                let out: [&mut [u8]; 8] = std::array::from_fn(|_| it.next().unwrap());
+                shuffle8_msb_first(src8, out, Some(tok));
+                let mut itc = c8.iter_mut().map(|v| v.as_mut_slice());
+                let outc: [&mut [u8]; 8] = std::array::from_fn(|_| itc.next().unwrap());
+                shuffle8_msb_first(src8, outc, None);
+            }
+            for k in 0..8 {
+                assert_eq!(
+                    &s8[k][3..3 + len],
+                    &c8[k][..],
+                    "shuffle8 plane={k} off={off} len={len}"
+                );
+                assert!(s8[k][..3].iter().all(|&b| b == U8_GUARD));
+                assert!(s8[k][3 + len..].iter().all(|&b| b == U8_GUARD));
             }
 
             let src = &backing[off..off + len];
