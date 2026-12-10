@@ -25,7 +25,7 @@
 //! let mut scratch = vec![0u8; predictor3::scratch_len(layout, FloatWidth::F32)];
 //!
 //! // Encode to the bytes a Predictor-3 TIFF tile stores (before compression)...
-//! let mut tile = vec![0u8; layout.byte_len(FloatWidth::F32)];
+//! let mut tile = vec![0u8; layout.float_byte_len(FloatWidth::F32)];
 //! predictor3::encode_from_planar(&pixels, layout, &mut tile, &mut scratch)?;
 //!
 //! // ...and decode them back.

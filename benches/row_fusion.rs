@@ -378,7 +378,7 @@ fn bench_p2_cold_batch(label: &str, w: usize, h: usize, spp: usize, sw: SampleWi
 
 fn bench_p3_f32_cold_batch(label: &str, w: usize, h: usize, spp: usize) {
     let layout = Layout::new(w, h, spp).unwrap();
-    let tile_bytes = layout.byte_len(FloatWidth::F32);
+    let tile_bytes = layout.float_byte_len(FloatWidth::F32);
     let n_tiles = (BATCH_TARGET_BYTES / tile_bytes).max(BATCH_MIN_TILES);
     let batch_bytes = tile_bytes * n_tiles;
 
@@ -446,7 +446,7 @@ fn bench_p3_f32_cold_batch(label: &str, w: usize, h: usize, spp: usize) {
 
 fn bench_p3_f64_cold_batch(label: &str, w: usize, h: usize, spp: usize) {
     let layout = Layout::new(w, h, spp).unwrap();
-    let tile_bytes = layout.byte_len(FloatWidth::F64);
+    let tile_bytes = layout.float_byte_len(FloatWidth::F64);
     let n_tiles = (BATCH_TARGET_BYTES / tile_bytes).max(BATCH_MIN_TILES);
     let batch_bytes = tile_bytes * n_tiles;
 
@@ -578,7 +578,7 @@ fn bench_row_codec_vs_whole_tile() {
     // P3 f32 1b and f64 1b
     {
         let layout = Layout::new(512, 512, 1).unwrap();
-        let tile_bytes = layout.byte_len(FloatWidth::F32);
+        let tile_bytes = layout.float_byte_len(FloatWidth::F32);
         let pixels = gen_f32_tile(layout.sample_count(), 55);
         let mut enc = vec![0u8; tile_bytes];
         let mut scratch = vec![0u8; predictor3::scratch_len(layout, FloatWidth::F32)];
@@ -617,7 +617,7 @@ fn bench_row_codec_vs_whole_tile() {
     }
     {
         let layout = Layout::new(512, 512, 1).unwrap();
-        let tile_bytes = layout.byte_len(FloatWidth::F64);
+        let tile_bytes = layout.float_byte_len(FloatWidth::F64);
         let pixels = gen_f64_tile(layout.sample_count(), 66);
         let mut enc = vec![0u8; tile_bytes];
         let mut scratch = vec![0u8; predictor3::scratch_len(layout, FloatWidth::F64)];

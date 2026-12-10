@@ -251,11 +251,13 @@ fn layout_accessors_report_sizes() {
     assert_eq!(l.sample_count(), 24);
     assert_eq!(l.row_bytes(SampleWidth::Two), 16);
     assert_eq!(l.byte_len(SampleWidth::Four), 96);
-    assert_eq!(l.row_bytes(FloatWidth::F16), 16);
-    assert_eq!(l.byte_len(FloatWidth::F32), 96);
-    assert_eq!(l.byte_len(FloatWidth::F64), 192);
+    assert_eq!(l.float_row_bytes(FloatWidth::F16), 16);
+    assert_eq!(l.float_byte_len(FloatWidth::F32), 96);
+    assert_eq!(l.float_byte_len(FloatWidth::F64), 192);
     assert_eq!(lay(9, 0, 3).row_bytes(SampleWidth::Eight), 9 * 3 * 8);
     assert_eq!(lay(9, 0, 3).byte_len(SampleWidth::Eight), 0);
+    assert_eq!(lay(9, 0, 3).float_row_bytes(FloatWidth::F64), 9 * 3 * 8);
+    assert_eq!(lay(9, 0, 3).float_byte_len(FloatWidth::F64), 0);
     assert_eq!(l.to_string(), "4x3x2");
 
     // Self-documenting constructors: Layout::planar and TileDims
@@ -278,6 +280,35 @@ fn layout_accessors_report_sizes() {
         }),
         Err(Error::ZeroSamplesPerPixel)
     );
+}
+
+#[test]
+fn layout_size_accessors_are_const_evaluable() {
+    const LAYOUT: Layout = match Layout::new(4, 3, 2) {
+        Ok(l) => l,
+        Err(_) => panic!("valid layout"),
+    };
+    const ROW_U16: usize = LAYOUT.row_bytes(SampleWidth::Two);
+    const TILE_U32: usize = LAYOUT.byte_len(SampleWidth::Four);
+    const ROW_F16: usize = LAYOUT.float_row_bytes(FloatWidth::F16);
+    const TILE_F32: usize = LAYOUT.float_byte_len(FloatWidth::F32);
+    const TILE_F64: usize = LAYOUT.float_byte_len(FloatWidth::F64);
+
+    // Sizing fixed-size arrays at compile time requires `const fn`.
+    let row_buf = [0u8; LAYOUT.row_bytes(SampleWidth::Two)];
+    let tile_buf = [0u8; LAYOUT.byte_len(SampleWidth::Four)];
+    let float_row_buf = [0u8; LAYOUT.float_row_bytes(FloatWidth::F16)];
+    let float_tile_buf = [0u8; LAYOUT.float_byte_len(FloatWidth::F32)];
+
+    assert_eq!(ROW_U16, 16);
+    assert_eq!(TILE_U32, 96);
+    assert_eq!(ROW_F16, 16);
+    assert_eq!(TILE_F32, 96);
+    assert_eq!(TILE_F64, 192);
+    assert_eq!(row_buf.len(), 16);
+    assert_eq!(tile_buf.len(), 96);
+    assert_eq!(float_row_buf.len(), 16);
+    assert_eq!(float_tile_buf.len(), 96);
 }
 
 #[test]

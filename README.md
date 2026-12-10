@@ -21,7 +21,7 @@ fn main() -> Result<(), tiff_predictor::Error> {
     let layout = Layout::planar(4, 2)?;
     let pixels: Vec<f32> = (0..8).map(|i| i as f32 * 0.25).collect();
     let mut scratch = vec![0u8; predictor3::scratch_len(layout, FloatWidth::F32)];
-    let mut tile = vec![0u8; layout.byte_len(FloatWidth::F32)];
+    let mut tile = vec![0u8; layout.float_byte_len(FloatWidth::F32)];
     predictor3::encode_from_planar(&pixels, layout, &mut tile, &mut scratch)?;
 
     let mut decoded = vec![0f32; 8];
@@ -47,7 +47,7 @@ fn main() -> Result<(), tiff_predictor::Error> {
 | `shuffle` | `shuffle_bytes`, `unshuffle_bytes`, `shuffle_planes::<N>`, `unshuffle_planes::<N>`, hoisted `Codec` (exact lengths; AVX2 / NEON / wasm128 / L1-tiled kernels for 2/4/8) |
 | root | `Layout`, `TileDims`, `SampleWidth`, `FloatWidth`, `ByteOrder`, `BufferRole`, `Error`, `Result`, `f16_to_f32`, `f32_to_f16_bits` |
 
-**Validated layout:** `Layout::new(width, height, samples_per_pixel)`, `Layout::planar(width, height)` (`samples_per_pixel = 1`), `Layout::row(width, samples_per_pixel)`, and named `Layout::from_dims(TileDims { width, height, samples_per_pixel })` reject `samples_per_pixel == 0` (`Error::ZeroSamplesPerPixel`) and any size that would overflow `usize` (`Error::LayoutOverflow`), so every derived size (`row_bytes`, `byte_len` accepting `SampleWidth` or `FloatWidth`) is infallible. Zero width or height is a valid empty tile.
+**Validated layout:** `Layout::new(width, height, samples_per_pixel)`, `Layout::planar(width, height)` (`samples_per_pixel = 1`), `Layout::row(width, samples_per_pixel)`, and named `Layout::from_dims(TileDims { width, height, samples_per_pixel })` reject `samples_per_pixel == 0` (`Error::ZeroSamplesPerPixel`) and any size that would overflow `usize` (`Error::LayoutOverflow`), so every derived `const` size (`row_bytes`, `byte_len`, `float_row_bytes`, `float_byte_len`) is infallible. Zero width or height is a valid empty tile.
 
 **Note on Predictor 3 layout:** typed Predictor 3 buffers are **band-planar** (`dst[band * width * height + y * width + x]`), not pixel-interleaved; `encode_chunky_in_place` and `decode_chunky_in_place` work on raw chunky TIFF bytes in an explicit `ByteOrder` instead. NaN payloads, signed zeros, and subnormals round-trip bit-exactly.
 

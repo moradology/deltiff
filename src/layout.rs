@@ -273,7 +273,7 @@ impl From<Layout> for TileDims {
 /// let l = Layout::new(256, 256, 3)?;
 /// assert_eq!(l.sample_count(), 256 * 256 * 3);
 /// assert_eq!(l.row_bytes(SampleWidth::Two), 256 * 3 * 2);
-/// assert_eq!(l.byte_len(FloatWidth::F32), 256 * 256 * 3 * 4);
+/// assert_eq!(l.float_byte_len(FloatWidth::F32), 256 * 256 * 3 * 4);
 ///
 /// assert_eq!(Layout::new(8, 8, 0), Err(Error::ZeroSamplesPerPixel));
 /// assert_eq!(Layout::new(usize::MAX, 2, 1), Err(Error::LayoutOverflow));
@@ -344,7 +344,7 @@ impl Layout {
     ///
     /// let tile = Layout::planar(256, 256)?;
     /// assert_eq!(tile.samples_per_pixel(), 1);
-    /// assert_eq!(tile.byte_len(FloatWidth::F32), 256 * 256 * 4);
+    /// assert_eq!(tile.float_byte_len(FloatWidth::F32), 256 * 256 * 4);
     /// # Ok::<(), tiff_predictor::Error>(())
     /// ```
     #[inline]
@@ -407,21 +407,33 @@ impl Layout {
     }
 
     /// Bytes in one scanline of `width`-byte samples: `width * samples_per_pixel * width.bytes()`.
-    ///
-    /// Accepts either [`SampleWidth`] or [`FloatWidth`] directly.
     #[inline]
     #[must_use]
-    pub fn row_bytes(&self, width: impl Into<SampleWidth>) -> usize {
-        self.samples_per_row() * width.into().bytes()
+    pub const fn row_bytes(&self, width: SampleWidth) -> usize {
+        self.samples_per_row() * width.bytes()
     }
 
     /// Bytes in the whole tile: `width * height * samples_per_pixel * width.bytes()`.
-    ///
-    /// Accepts either [`SampleWidth`] or [`FloatWidth`] directly.
     #[inline]
     #[must_use]
-    pub fn byte_len(&self, width: impl Into<SampleWidth>) -> usize {
+    pub const fn byte_len(&self, width: SampleWidth) -> usize {
         self.row_bytes(width) * self.height
+    }
+
+    /// Bytes in one scanline of `width`-byte floating-point samples:
+    /// `width * samples_per_pixel * width.bytes()`.
+    #[inline]
+    #[must_use]
+    pub const fn float_row_bytes(&self, width: FloatWidth) -> usize {
+        self.row_bytes(width.sample_width())
+    }
+
+    /// Bytes in the whole tile of `width`-byte floating-point samples:
+    /// `width * height * samples_per_pixel * width.bytes()`.
+    #[inline]
+    #[must_use]
+    pub const fn float_byte_len(&self, width: FloatWidth) -> usize {
+        self.byte_len(width.sample_width())
     }
 
     /// Pixels per band: `width * height`.

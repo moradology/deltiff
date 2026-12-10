@@ -346,7 +346,7 @@ fuzz_target!(|inp: Input| {
         spp,
     )
     .unwrap();
-    let need = l.byte_len(width);
+    let need = l.float_byte_len(width);
     let len = match inp.len {
         Len::Exact => need,
         Len::OneShort => need.saturating_sub(1),

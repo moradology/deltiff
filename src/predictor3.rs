@@ -599,7 +599,7 @@ fn encode_row_from_planar_strided<const B: usize, T: FloatSample>(
 /// let codec = predictor3::RowCodec::new(layout);
 /// let mut scratch = vec![0u8; codec.scratch_len_for::<f32>()];
 /// let pixels = [1.0f32, 2.0, 3.0, 4.0, -1.0, -2.0, -3.0, -4.0];
-/// let mut tile = vec![0u8; layout.byte_len(FloatWidth::F32)];
+/// let mut tile = vec![0u8; layout.float_byte_len(FloatWidth::F32)];
 /// predictor3::encode_from_planar(&pixels, layout, &mut tile, &mut scratch)?;
 ///
 /// // Stream one scanline at a time in L1 cache:
@@ -972,7 +972,7 @@ impl ChunkyRowCodec {
 
 /// Decode one Predictor-3 scanline into band-planar `dst`, leaving `src` intact.
 ///
-/// `src` must hold at least [`layout.row_bytes(T::WIDTH)`](Layout::row_bytes) bytes,
+/// `src` must hold at least [`layout.float_row_bytes(T::WIDTH)`](Layout::float_row_bytes) bytes,
 /// `dst` at least [`layout.samples_per_row()`](Layout::samples_per_row) elements (band `b` at
 /// `dst[b * width + x]`), and `scratch` at least [`scratch_len`]`(layout, T::WIDTH)` bytes.
 /// Only `layout.width()` and `layout.samples_per_pixel()` are used (`layout.height()` is
@@ -1163,14 +1163,14 @@ fn decode_rows<T: FloatSample>(mut rows: Rows<'_>, l: Layout, dst: &mut [T]) {
 
 /// Validate the encoded and typed buffer lengths; returns the scanline length in bytes.
 fn check_decode<T: FloatSample>(src_len: usize, l: Layout, dst_len: usize) -> Result<usize> {
-    check_len(BufferRole::Input, l.byte_len(T::WIDTH), src_len)?;
+    check_len(BufferRole::Input, l.float_byte_len(T::WIDTH), src_len)?;
     check_len(BufferRole::Output, l.sample_count(), dst_len)?;
-    Ok(l.row_bytes(T::WIDTH))
+    Ok(l.float_row_bytes(T::WIDTH))
 }
 
 /// Decode a Predictor-3 tile into band-planar `dst`, leaving `src` intact.
 ///
-/// `src` must hold at least [`layout.byte_len(T::WIDTH)`](Layout::byte_len) bytes,
+/// `src` must hold at least [`layout.float_byte_len(T::WIDTH)`](Layout::float_byte_len) bytes,
 /// `dst` at least [`layout.sample_count()`](Layout::sample_count) elements and `scratch` at
 /// least [`scratch_len`]`(layout, T::WIDTH)` bytes. See the [module docs](self) for the
 /// band-planar layout.
@@ -1248,7 +1248,7 @@ fn decode_chunky<const B: usize>(buf: &mut [u8], l: Layout, order: ByteOrder, sc
 /// Undo Predictor 3 in place on a tile, yielding raw **chunky** `width`-byte floating-point
 /// samples in `order`; the inverse of [`encode_chunky_in_place`].
 ///
-/// `buf` needs at least [`layout.byte_len(width)`](Layout::byte_len) bytes (trailing bytes are
+/// `buf` needs at least [`layout.float_byte_len(width)`](Layout::float_byte_len) bytes (trailing bytes are
 /// left untouched) and `scratch` at least [`scratch_len`]`(layout, width)` bytes.
 ///
 /// # Errors
@@ -1287,8 +1287,8 @@ pub fn decode_chunky_in_place(
     order: ByteOrder,
     scratch: &mut [u8],
 ) -> Result<()> {
-    check_len(BufferRole::InPlace, layout.byte_len(width), buf.len())?;
-    let scratch = take_row_scratch(scratch, layout.row_bytes(width))?;
+    check_len(BufferRole::InPlace, layout.float_byte_len(width), buf.len())?;
+    let scratch = take_row_scratch(scratch, layout.float_row_bytes(width))?;
     if layout.sample_count() == 0 {
         return Ok(());
     }
@@ -1333,7 +1333,7 @@ fn encode_planar<const B: usize, T: FloatSample>(
 /// [`decode_to_planar`].
 ///
 /// `src` needs at least [`layout.sample_count()`](Layout::sample_count) elements, `dst` at
-/// least [`layout.byte_len(T::WIDTH)`](Layout::byte_len) bytes and `scratch` at least
+/// least [`layout.float_byte_len(T::WIDTH)`](Layout::float_byte_len) bytes and `scratch` at least
 /// [`scratch_len`]`(layout, T::WIDTH)` bytes.
 ///
 /// # Errors
@@ -1359,8 +1359,12 @@ pub fn encode_from_planar<T: FloatSample>(
     scratch: &mut [u8],
 ) -> Result<()> {
     check_len(BufferRole::Input, layout.sample_count(), src.len())?;
-    check_len(BufferRole::Output, layout.byte_len(T::WIDTH), dst.len())?;
-    let scratch = take_row_scratch(scratch, layout.row_bytes(T::WIDTH))?;
+    check_len(
+        BufferRole::Output,
+        layout.float_byte_len(T::WIDTH),
+        dst.len(),
+    )?;
+    let scratch = take_row_scratch(scratch, layout.float_row_bytes(T::WIDTH))?;
     if layout.sample_count() == 0 {
         return Ok(());
     }
@@ -1375,7 +1379,7 @@ pub fn encode_from_planar<T: FloatSample>(
 /// Apply Predictor 3 in place to a **chunky** tile of `width`-byte floating-point samples in
 /// `order` (see the [module docs](self)); the inverse of [`decode_chunky_in_place`].
 ///
-/// `buf` needs at least [`layout.byte_len(width)`](Layout::byte_len) bytes (trailing
+/// `buf` needs at least [`layout.float_byte_len(width)`](Layout::float_byte_len) bytes (trailing
 /// bytes are left untouched) and `scratch` at least [`scratch_len`]`(layout, width)` bytes.
 ///
 /// # Errors
@@ -1409,8 +1413,8 @@ pub fn encode_chunky_in_place(
     order: ByteOrder,
     scratch: &mut [u8],
 ) -> Result<()> {
-    check_len(BufferRole::InPlace, layout.byte_len(width), buf.len())?;
-    let scratch = take_row_scratch(scratch, layout.row_bytes(width))?;
+    check_len(BufferRole::InPlace, layout.float_byte_len(width), buf.len())?;
+    let scratch = take_row_scratch(scratch, layout.float_row_bytes(width))?;
     if layout.sample_count() == 0 {
         return Ok(());
     }

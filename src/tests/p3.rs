@@ -452,7 +452,10 @@ fn scratch_len_is_one_scanline_for_every_layout() {
     assert_eq!(scratch_len(lay(5, 0, 3), FloatWidth::F16), 5 * 3 * 2);
     for w in [FloatWidth::F16, FloatWidth::F32, FloatWidth::F64] {
         assert_eq!(scratch_len(lay(4, 4, 1), w), 4 * w.bytes());
-        assert_eq!(scratch_len(lay(4, 4, 1), w), lay(4, 4, 1).row_bytes(w));
+        assert_eq!(
+            scratch_len(lay(4, 4, 1), w),
+            lay(4, 4, 1).float_row_bytes(w)
+        );
     }
 }
 
@@ -771,7 +774,7 @@ fn row_wise_and_row_codec_match_whole_tile_bit_for_bit() {
 
             // f32
             let src32 = f32_tile(n, (w * 11 + h * 5 + spp) as u64);
-            let mut tile_enc = vec![0u8; l.byte_len(FloatWidth::F32)];
+            let mut tile_enc = vec![0u8; l.float_byte_len(FloatWidth::F32)];
             let mut scratch = vec![0u8; codec.scratch_len_for::<f32>()];
             assert_eq!(
                 codec.row_bytes_for::<f32>(),
@@ -887,7 +890,7 @@ fn row_wise_and_row_codec_match_whole_tile_bit_for_bit() {
 
             // f64 + f16 via free row functions (with trailing sentinel bytes)
             let src64: Vec<f64> = src32.iter().map(|&v| f64::from(v) * 1.25).collect();
-            let mut tile64 = vec![0u8; l.byte_len(FloatWidth::F64)];
+            let mut tile64 = vec![0u8; l.float_byte_len(FloatWidth::F64)];
             let mut scratch64 = vec![0u8; scratch_len(l, FloatWidth::F64)];
             encode_from_planar(&src64, l, &mut tile64, &mut scratch64).unwrap();
             let rb64 = codec.row_bytes_for::<f64>();
@@ -919,7 +922,7 @@ fn row_wise_and_row_codec_match_whole_tile_bit_for_bit() {
             }
 
             let src16: Vec<u16> = src32.iter().map(|&v| f32_to_f16_bits(v)).collect();
-            let mut tile16 = vec![0u8; l.byte_len(FloatWidth::F16)];
+            let mut tile16 = vec![0u8; l.float_byte_len(FloatWidth::F16)];
             let mut scratch16 = vec![0u8; scratch_len(l, FloatWidth::F16)];
             encode_from_planar(&src16, l, &mut tile16, &mut scratch16).unwrap();
             let rb16 = codec.row_bytes_for::<u16>();
@@ -948,7 +951,7 @@ fn row_wise_and_row_codec_match_whole_tile_bit_for_bit() {
 fn row_wise_rejects_short_buffers_without_writing() {
     let l = lay(6, 0, 3); // height == 0 ignored for single-row operations
     let spr = l.samples_per_row();
-    let rb = l.row_bytes(FloatWidth::F32);
+    let rb = l.float_row_bytes(FloatWidth::F32);
     let mut dst_f = vec![9.0f32; spr];
     let mut dst_b = vec![0x77u8; rb];
     let mut scratch = vec![0u8; rb];
