@@ -165,6 +165,31 @@ impl Layout {
         })
     }
 
+    /// Validate and create a layout for a single scanline (`height == 1`).
+    ///
+    /// Useful with the row-wise streaming entry points in [`predictor2`](crate::predictor2)
+    /// and [`predictor3`](crate::predictor3) when only the scanline width and band count are
+    /// known.
+    ///
+    /// # Errors
+    /// [`Error::ZeroSamplesPerPixel`] if `samples_per_pixel == 0`; [`Error::LayoutOverflow`]
+    /// if `width * samples_per_pixel * 8` overflows `usize`.
+    ///
+    /// # Examples
+    /// ```
+    /// use tiff_predictor::{Layout, SampleWidth};
+    ///
+    /// let row = Layout::row(256, 3)?;
+    /// assert_eq!(row.width(), 256);
+    /// assert_eq!(row.height(), 1);
+    /// assert_eq!(row.samples_per_row(), 256 * 3);
+    /// assert_eq!(row.row_bytes(SampleWidth::Two), 256 * 3 * 2);
+    /// # Ok::<(), tiff_predictor::Error>(())
+    /// ```
+    pub const fn row(width: usize, samples_per_pixel: usize) -> Result<Self> {
+        Self::new(width, 1, samples_per_pixel)
+    }
+
     /// Pixels per row.
     #[must_use]
     pub const fn width(&self) -> usize {
@@ -207,7 +232,8 @@ impl Layout {
     }
 
     /// Samples per scanline: `width * samples_per_pixel`.
-    pub(crate) const fn samples_per_row(&self) -> usize {
+    #[must_use]
+    pub const fn samples_per_row(&self) -> usize {
         self.width * self.samples_per_pixel
     }
 }

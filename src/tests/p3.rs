@@ -609,3 +609,198 @@ fn misaligned_typed_destinations_and_oversized_buffers_leave_tails_untouched() {
         }
     }
 }
+
+#[test]
+fn row_wise_and_row_codec_match_whole_tile_bit_for_bit() {
+    for spp in [1usize, 2, 3, 4, 5] {
+        for &(w, h) in &[(0, 3), (1, 2), (7, 3), (16, 2), (33, 3), (64, 2)] {
+            let l = lay(w, h, spp);
+            let row_l = Layout::row(w, spp).unwrap();
+            let codec = RowCodec::new(l);
+            assert_eq!(codec.width(), w);
+            assert_eq!(codec.samples_per_pixel(), spp);
+            assert_eq!(codec.samples_per_row(), w * spp);
+            let n = w * h * spp;
+            let pixels = w * h;
+
+            // f32
+            let src32 = f32_tile(n, (w * 11 + h * 5 + spp) as u64);
+            let mut tile_enc = vec![0u8; l.byte_len(FloatWidth::F32.into())];
+            let mut scratch = vec![0u8; codec.scratch_len(FloatWidth::F32)];
+            encode_from_planar(&src32, l, &mut tile_enc, &mut scratch).unwrap();
+
+            let rb = codec.row_bytes(FloatWidth::F32);
+            let mut row_enc_all = vec![0u8; tile_enc.len()];
+            let mut row_planar = vec![0f32; codec.samples_per_row()];
+            let mut row_dec_copy = vec![0f32; codec.samples_per_row()];
+            let mut row_dec_ip = vec![0f32; codec.samples_per_row()];
+
+            for y in 0..h {
+                for b in 0..spp {
+                    for x in 0..w {
+                        row_planar[b * w + x] = src32[b * pixels + y * w + x];
+                    }
+                }
+                let enc_slice = &mut row_enc_all[y * rb..(y + 1) * rb];
+                codec
+                    .encode_row_from_planar(&row_planar, enc_slice, &mut scratch)
+                    .unwrap();
+                assert_eq!(enc_slice, &tile_enc[y * rb..(y + 1) * rb]);
+
+                // Decode leaving src intact
+                codec
+                    .decode_row_to_planar(enc_slice, &mut row_dec_copy, &mut scratch)
+                    .unwrap();
+                assert_eq!(bits32(&row_dec_copy), bits32(&row_planar));
+
+                // Decode in place (consumes buffer)
+                let mut ip_buf = enc_slice.to_vec();
+                codec
+                    .decode_row_to_planar_in_place(&mut ip_buf, &mut row_dec_ip)
+                    .unwrap();
+                assert_eq!(bits32(&row_dec_ip), bits32(&row_planar));
+
+                // Chunky in-place row encode matches planar row encode
+                let mut chunky_row = Vec::with_capacity(rb);
+                for x in 0..w {
+                    for b in 0..spp {
+                        chunky_row.extend_from_slice(&row_planar[b * w + x].to_le_bytes());
+                    }
+                }
+                codec
+                    .encode_row_chunky_in_place(&mut chunky_row, FloatWidth::F32, &mut scratch)
+                    .unwrap();
+                assert_eq!(chunky_row, enc_slice);
+            }
+
+            // f64 + f16 via free row functions (with trailing sentinel bytes)
+            let src64: Vec<f64> = src32.iter().map(|&v| f64::from(v) * 1.25).collect();
+            let mut tile64 = vec![0u8; l.byte_len(FloatWidth::F64.into())];
+            let mut scratch64 = vec![0u8; scratch_len(l, FloatWidth::F64)];
+            encode_from_planar(&src64, l, &mut tile64, &mut scratch64).unwrap();
+            let rb64 = codec.row_bytes(FloatWidth::F64);
+            for y in 0..h {
+                let mut row_in = vec![0f64; w * spp];
+                for b in 0..spp {
+                    for x in 0..w {
+                        row_in[b * w + x] = src64[b * pixels + y * w + x];
+                    }
+                }
+                let mut enc_row = vec![0xCCu8; rb64 + 5];
+                encode_row_from_planar(&row_in, row_l, &mut enc_row, &mut scratch64).unwrap();
+                assert_eq!(&enc_row[..rb64], &tile64[y * rb64..(y + 1) * rb64]);
+                assert!(enc_row[rb64..].iter().all(|&b| b == 0xCC));
+
+                let mut dec_row = vec![f64::from_bits(0xDEAD_BEEF_CAFE_BABE); w * spp + 3];
+                decode_row_to_planar(&enc_row, row_l, &mut dec_row, &mut scratch64).unwrap();
+                assert_eq!(bits64(&dec_row[..w * spp]), bits64(&row_in));
+                assert!(
+                    dec_row[w * spp..]
+                        .iter()
+                        .all(|v| v.to_bits() == 0xDEAD_BEEF_CAFE_BABE)
+                );
+
+                let mut dec_ip = vec![0f64; w * spp];
+                decode_row_to_planar_in_place(&mut enc_row, row_l, &mut dec_ip).unwrap();
+                assert_eq!(bits64(&dec_ip), bits64(&row_in));
+                assert!(enc_row[rb64..].iter().all(|&b| b == 0xCC));
+            }
+
+            let src16: Vec<u16> = src32.iter().map(|&v| f32_to_f16_bits(v)).collect();
+            let mut tile16 = vec![0u8; l.byte_len(FloatWidth::F16.into())];
+            let mut scratch16 = vec![0u8; scratch_len(l, FloatWidth::F16)];
+            encode_from_planar(&src16, l, &mut tile16, &mut scratch16).unwrap();
+            let rb16 = codec.row_bytes(FloatWidth::F16);
+            for y in 0..h {
+                let mut row_in = vec![0u16; w * spp];
+                for b in 0..spp {
+                    for x in 0..w {
+                        row_in[b * w + x] = src16[b * pixels + y * w + x];
+                    }
+                }
+                let mut enc_row = vec![0u8; rb16];
+                encode_row_from_planar(&row_in, row_l, &mut enc_row, &mut scratch16).unwrap();
+                assert_eq!(enc_row, &tile16[y * rb16..(y + 1) * rb16]);
+                let mut dec_row = vec![0u16; w * spp];
+                decode_row_to_planar(&enc_row, row_l, &mut dec_row, &mut scratch16).unwrap();
+                assert_eq!(dec_row, row_in);
+                let mut dec_ip = vec![0u16; w * spp];
+                decode_row_to_planar_in_place(&mut enc_row, row_l, &mut dec_ip).unwrap();
+                assert_eq!(dec_ip, row_in);
+            }
+        }
+    }
+}
+
+#[test]
+fn row_wise_rejects_short_buffers_without_writing() {
+    let l = lay(6, 0, 3); // height == 0 ignored for single-row operations
+    let spr = l.samples_per_row();
+    let rb = l.row_bytes(FloatWidth::F32.into());
+    let mut dst_f = vec![9.0f32; spr];
+    let mut dst_b = vec![0x77u8; rb];
+    let mut scratch = vec![0u8; rb];
+    let mut short_scratch = vec![0u8; rb - 1];
+
+    // Short src
+    assert_eq!(
+        decode_row_to_planar(&vec![0u8; rb - 1], l, &mut dst_f, &mut scratch),
+        Err(Error::BufferTooSmall {
+            needed: rb,
+            got: rb - 1
+        })
+    );
+    // Short dst
+    assert_eq!(
+        decode_row_to_planar(&vec![0u8; rb], l, &mut dst_f[..spr - 1], &mut scratch),
+        Err(Error::BufferTooSmall {
+            needed: spr,
+            got: spr - 1
+        })
+    );
+    // Short scratch
+    assert_eq!(
+        decode_row_to_planar(&vec![0u8; rb], l, &mut dst_f, &mut short_scratch),
+        Err(Error::BufferTooSmall {
+            needed: rb,
+            got: rb - 1
+        })
+    );
+    assert!(dst_f.iter().all(|&v| v == 9.0));
+
+    // In-place decode short buf / short dst
+    let mut ip_buf = vec![0x33u8; rb];
+    assert_eq!(
+        decode_row_to_planar_in_place(&mut ip_buf[..rb - 1], l, &mut dst_f),
+        Err(Error::BufferTooSmall {
+            needed: rb,
+            got: rb - 1
+        })
+    );
+    assert_eq!(
+        decode_row_to_planar_in_place(&mut ip_buf, l, &mut dst_f[..spr - 1]),
+        Err(Error::BufferTooSmall {
+            needed: spr,
+            got: spr - 1
+        })
+    );
+    assert!(ip_buf.iter().all(|&b| b == 0x33));
+    assert!(dst_f.iter().all(|&v| v == 9.0));
+
+    // Encode short scratch / dst / src
+    assert_eq!(
+        encode_row_from_planar(&dst_f, l, &mut dst_b, &mut short_scratch),
+        Err(Error::BufferTooSmall {
+            needed: rb,
+            got: rb - 1
+        })
+    );
+    assert_eq!(
+        encode_row_chunky_in_place(&mut dst_b, l, FloatWidth::F32, &mut short_scratch),
+        Err(Error::BufferTooSmall {
+            needed: rb,
+            got: rb - 1
+        })
+    );
+    assert!(dst_b.iter().all(|&b| b == 0x77));
+}

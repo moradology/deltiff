@@ -1,5 +1,6 @@
 //! Unit tests (crate-internal: they exercise private SIMD kernels against scalar references).
 
+#![allow(unknown_lints)]
 #![allow(clippy::chunks_exact_to_as_chunks)]
 
 mod half;

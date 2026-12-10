@@ -43,8 +43,8 @@ fn main() -> Result<(), tiff_predictor::Error> {
 
 | Item | API |
 | :--- | :--- |
-| `predictor2` | `decode_in_place`, `encode_in_place` on chunky `&mut [u8]` (`SampleWidth::{One,Two,Four,Eight}`, either `ByteOrder`, any stride) |
-| `predictor3` | `decode_to_planar`, `decode_to_planar_in_place`, `encode_from_planar` (generic over `FloatSample`: `f32`, `f64`, `u16` binary16 bits), `encode_chunky_in_place`, `scratch_len` |
+| `predictor2` | `decode_in_place`, `encode_in_place`, `decode_row_in_place`, `encode_row_in_place`, `RowCodec` on chunky `&mut [u8]` (`SampleWidth::{One,Two,Four,Eight}`, either `ByteOrder`, any stride) |
+| `predictor3` | `decode_to_planar`, `decode_to_planar_in_place`, `encode_from_planar`, `encode_chunky_in_place`, plus row-wise `decode_row_to_planar`, `decode_row_to_planar_in_place`, `encode_row_from_planar`, `encode_row_chunky_in_place`, `RowCodec` (generic over `FloatSample`: `f32`, `f64`, `u16` binary16 bits), `scratch_len` |
 | `shuffle` | `shuffle_planes::<N>`, `unshuffle_planes::<N>` (exact lengths; kernels for `N` = 2/4/8) |
 | root | `Layout`, `SampleWidth`, `FloatWidth`, `ByteOrder`, `Error`, `Result`, `f16_to_f32`, `f32_to_f16_bits` |
 
@@ -58,14 +58,16 @@ fn main() -> Result<(), tiff_predictor::Error> {
 
 | Operation | AVX2 | NEON | wasm128 |
 | :--- | :---: | :---: | :---: |
-| P2 decode `u8` (1 & 3 spp) | yes | yes | yes |
+| P2 decode `u8` (1, 3 & 4 spp) | yes | yes | yes |
 | P2 decode LE `u16` / `u32` (1 spp) | yes | yes | yes |
-| P2 encode LE 1/2/4/8-byte (1 spp), `u8` ×3 | yes | yes | scalar |
-| P3 decode `f32` (1 band) | yes | yes | yes |
+| P2 encode LE 1/2/4/8-byte (1 spp), `u8` ×3/×4 | yes | yes | scalar |
+| P3 decode `f32` / `f64` / `f16` (1 band) | yes | yes | yes |
 | P3 decode `f32` (3-band fused deinterleave) | yes | yes | scalar transpose |
+| P3 decode `f32` (4-band fused deinterleave) | scalar transpose | yes | scalar transpose |
 | P3 encode `f32` | yes | yes | scalar |
+| P3 encode `f16` / `f64` | scalar shuffle | yes | scalar |
 | `unshuffle_planes::<{2,4,8}>` | autovec | autovec | yes |
-| `shuffle_planes::<4>` | yes | yes | scalar |
+| `shuffle_planes::<{2,4,8}>` | yes (4) | yes (2, 4, 8) | scalar |
 
 **Verification:** CI runs the full test suite natively on x86_64 (AVX2) and `ubuntu-24.04-arm` (NEON), under wasmtime on `wasm32-wasip1` with `simd128`, and repeats each run with `RUSTFLAGS="--cfg tiff_predictor_force_scalar"` as a scalar control. Every vector kernel is also compared bit-for-bit against its scalar counterpart on misaligned subslices with every tail length. The scalar path runs under Miri, and two `cargo-fuzz` targets (`p2_layout`, `p3_planes`; see [`fuzz/`](fuzz)) get a short smoke run on both architectures. The libtiff byte-for-byte oracle is not wired up yet.
 

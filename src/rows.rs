@@ -182,6 +182,54 @@ unsafe fn diff_u8_stride3_avx2(row: &mut [u8]) {
     }
 }
 
+/// In-place SIMD forward horizontal differencing for stride-4 interleaved `u8` rows (RGBA / 4-band)
+/// on `aarch64` NEON and `x86_64` AVX2.
+///
+/// # Safety
+/// On `x86_64`, caller must verify `is_x86_feature_detected!("avx2")`. On `aarch64`, NEON is
+/// mandatory.
+#[cfg(any(
+    all(target_arch = "aarch64", target_feature = "neon"),
+    target_arch = "x86_64"
+))]
+#[cfg_attr(target_arch = "x86_64", target_feature(enable = "avx2"))]
+#[cfg_attr(all(target_arch = "aarch64", target_feature = "neon"), inline(always))]
+unsafe fn diff_u8_stride4_simd(row: &mut [u8]) {
+    use crate::simd::ops;
+    let len = row.len();
+    let ptr = row.as_mut_ptr();
+    // SAFETY: Caller verified target SIMD availability.
+    let mut prev = unsafe { ops::zero() };
+    let mut i = 0usize;
+    while i + 16 <= len {
+        // SAFETY: `i + 16 <= len` guarantees 16 readable/writable bytes at `ptr.add(i)`.
+        unsafe {
+            let v = ops::load16(ptr.add(i));
+            let shifted = ops::alignr_prev::<4>(prev, v);
+            ops::store16(ptr.add(i), ops::sub_elem::<1>(v, shifted));
+            prev = v;
+        }
+        i += 16;
+    }
+    if i < len {
+        let mut tail_prev = [0u8; 4];
+        if i >= 4 {
+            let mut pbuf = [0u8; 16];
+            // SAFETY: `pbuf` is a 16-byte stack array.
+            unsafe { ops::store16(pbuf.as_mut_ptr(), prev) };
+            tail_prev.copy_from_slice(&pbuf[12..16]);
+        }
+        let mut idx = i;
+        while idx < len {
+            let lane = (idx - i) & 3;
+            let orig = row[idx];
+            row[idx] = orig.wrapping_sub(tail_prev[lane]);
+            tail_prev[lane] = orig;
+            idx += 1;
+        }
+    }
+}
+
 // ============================================================================
 
 /// Portable SIMD 16-lane Kogge-Stone prefix sum for stride-1 byte streams.
@@ -248,6 +296,40 @@ pub(crate) unsafe fn prefix_sum_stride3_simd(row: &mut [u8]) {
         let mut idx = i.max(3);
         while idx < len {
             row[idx] = row[idx].wrapping_add(row[idx - 3]);
+            idx += 1;
+        }
+    }
+}
+
+/// Portable SIMD 16-byte Kogge-Stone prefix sum for stride-4 interleaved byte streams (RGBA / 4-band).
+///
+/// # Safety
+/// On `x86_64`, caller must verify `is_x86_feature_detected!("avx2")`.
+#[cfg(any(
+    all(target_arch = "aarch64", target_feature = "neon"),
+    target_arch = "x86_64",
+    all(target_arch = "wasm32", target_feature = "simd128")
+))]
+#[cfg_attr(target_arch = "x86_64", target_feature(enable = "avx2"))]
+#[cfg_attr(not(target_arch = "x86_64"), inline(always))]
+pub(crate) unsafe fn prefix_sum_stride4_simd(row: &mut [u8]) {
+    use crate::simd::decode;
+    let len = row.len();
+    let ptr = row.as_mut_ptr();
+    // SAFETY: Caller guarantees target SIMD availability.
+    let mut carry = unsafe { decode::carry1_zero() };
+    let mut i = 0usize;
+
+    while i + 16 <= len {
+        // SAFETY: `i + 16 <= len` guarantees 16 readable/writable bytes at `ptr.add(i)`.
+        unsafe { decode::prefix_sum_u8_stride4_16(ptr.add(i), &mut carry) };
+        i += 16;
+    }
+
+    if i < len {
+        let mut idx = i.max(4);
+        while idx < len {
+            row[idx] = row[idx].wrapping_add(row[idx - 4]);
             idx += 1;
         }
     }
@@ -356,7 +438,7 @@ unsafe fn diff_bytes_from_avx2_tail(src: &[u8], dst: &mut [u8], stride: usize, i
 /// required instruction set is present (AVX2 on `x86_64`, NEON on `aarch64`, `simd128` on
 /// `wasm32`) and the scalar-only override is not set. Every `unsafe` kernel call that needs
 /// that feature is gated on holding a token, so the check cannot be forgotten or faked.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct SimdToken(());
 
 impl SimdToken {
@@ -592,6 +674,22 @@ pub(crate) fn prefix_sum_stride3(row: &mut [u8], simd: Option<SimdToken>) {
     prefix_sum_scalar(row, 3);
 }
 
+#[inline]
+pub(crate) fn prefix_sum_stride4(row: &mut [u8], simd: Option<SimdToken>) {
+    #[cfg(any(
+        all(target_arch = "aarch64", target_feature = "neon"),
+        target_arch = "x86_64",
+        all(target_arch = "wasm32", target_feature = "simd128")
+    ))]
+    if let Some(_simd) = simd {
+        // SAFETY: see `prefix_sum_stride1`.
+        unsafe { prefix_sum_stride4_simd(row) };
+        return;
+    }
+    let _ = simd;
+    prefix_sum_scalar(row, 4);
+}
+
 /// Inverse Predictor 2 over one scanline of `bps`-wide samples with `spp` interleaved samples.
 pub(crate) fn decode_row_p2(
     row: &mut [u8],
@@ -613,6 +711,7 @@ pub(crate) fn decode_row_p2(
         SampleWidth::One => match spp {
             1 => prefix_sum_stride1(row, simd),
             3 => prefix_sum_stride3(row, simd),
+            4 => prefix_sum_stride4(row, simd),
             s => prefix_sum_scalar(row, s),
         },
         SampleWidth::Two => {
@@ -690,6 +789,18 @@ pub(crate) fn encode_row_p2(
                 return;
             }
             diff_words::<u8, 1>(row, 3, bo);
+        }
+        (SampleWidth::One, 4) => {
+            #[cfg(any(
+                all(target_arch = "aarch64", target_feature = "neon"),
+                target_arch = "x86_64"
+            ))]
+            if let Some(_simd) = simd {
+                // SAFETY: the `SimdToken` proves NEON (`aarch64`) / AVX2 (`x86_64`).
+                unsafe { diff_u8_stride4_simd(row) };
+                return;
+            }
+            diff_words::<u8, 1>(row, 4, bo);
         }
         (SampleWidth::One, s) => diff_words::<u8, 1>(row, s, bo),
         (SampleWidth::Two, 1) if le_simd.is_some() => diff_stride1_dispatch::<u16, 2>(row, le_simd),
@@ -845,6 +956,208 @@ pub(crate) fn unshuffle_row_f32_stride3(
     }
 }
 
+/// SIMD 4-band chunky 4-plane -> four planar `f32` rows (16 pixels per iteration on NEON).
+/// Returns how many leading pixels were processed.
+///
+/// # Safety
+/// `p0..p3` must each have `>= dst[0].len() * 4` bytes and `dst[1..4]` must be at least
+/// `dst[0].len()` long.
+#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+#[inline(always)]
+unsafe fn unshuffle_f32_stride4_simd(planes: [&[u8]; 4], dst: [&mut [f32]; 4]) -> usize {
+    use crate::simd::decode;
+    let [p0, p1, p2, p3] = planes;
+    let [dst0, dst1, dst2, dst3] = dst;
+    let w = dst0.len();
+    let mut x = 0usize;
+    while x + 16 <= w {
+        let byte_off = x * 4;
+        // SAFETY: `x + 16 <= w` guarantees `byte_off + 64 <= w * 4 <= p*.len()` and 16 writable
+        // `f32`s in each destination row.
+        unsafe {
+            decode::p3_unshuffle_stride4_16(
+                [
+                    p0.as_ptr().add(byte_off),
+                    p1.as_ptr().add(byte_off),
+                    p2.as_ptr().add(byte_off),
+                    p3.as_ptr().add(byte_off),
+                ],
+                [
+                    dst0.as_mut_ptr().add(x),
+                    dst1.as_mut_ptr().add(x),
+                    dst2.as_mut_ptr().add(x),
+                    dst3.as_mut_ptr().add(x),
+                ],
+            );
+        }
+        x += 16;
+    }
+    x
+}
+
+/// Unshuffle one scanline of 4-band chunky `f32` planes (MSB-first) into four planar rows.
+pub(crate) fn unshuffle_row_f32_stride4(
+    planes: [&[u8]; 4],
+    dst: [&mut [f32]; 4],
+    simd: Option<SimdToken>,
+) {
+    let [p0, p1, p2, p3] = planes;
+    let [d0, d1, d2, d3] = dst;
+    let w = d0.len();
+    assert!(d1.len() >= w && d2.len() >= w && d3.len() >= w);
+    assert!(p0.len() >= w * 4 && p1.len() >= w * 4 && p2.len() >= w * 4 && p3.len() >= w * 4);
+    #[allow(unused_mut)]
+    let mut x = 0usize;
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    if let Some(_simd) = simd {
+        // SAFETY: the `SimdToken` proves NEON availability; lengths asserted above.
+        x = unsafe {
+            unshuffle_f32_stride4_simd([p0, p1, p2, p3], [&mut *d0, &mut *d1, &mut *d2, &mut *d3])
+        };
+    }
+    let _ = simd;
+    while x < w {
+        let base = x * 4;
+        d0[x] = f32::from_le_bytes([p3[base], p2[base], p1[base], p0[base]]);
+        d1[x] = f32::from_le_bytes([p3[base + 1], p2[base + 1], p1[base + 1], p0[base + 1]]);
+        d2[x] = f32::from_le_bytes([p3[base + 2], p2[base + 2], p1[base + 2], p0[base + 2]]);
+        d3[x] = f32::from_le_bytes([p3[base + 3], p2[base + 3], p1[base + 3], p0[base + 3]]);
+        x += 1;
+    }
+}
+
+/// SIMD 2-plane (MSB-first) -> `u16` (binary16) transpose for one band.
+///
+/// # Safety
+/// On `x86_64`, caller must verify AVX2. `p0`, `p1` must each have `>= dst.len()` bytes.
+#[cfg(any(
+    all(target_arch = "aarch64", target_feature = "neon"),
+    target_arch = "x86_64",
+    all(target_arch = "wasm32", target_feature = "simd128")
+))]
+#[cfg_attr(target_arch = "x86_64", target_feature(enable = "avx2"))]
+#[cfg_attr(not(target_arch = "x86_64"), inline(always))]
+unsafe fn unshuffle_u16_stride1_simd(planes: [&[u8]; 2], dst: &mut [u16]) -> usize {
+    use crate::simd::decode;
+    let [p0, p1] = planes;
+    let n = dst.len();
+    let mut i = 0usize;
+    while i + decode::P3_U16_STRIDE1_LANES <= n {
+        // SAFETY: `i + P3_U16_STRIDE1_LANES <= n == dst.len()` and caller guarantees each plane
+        // has at least `n` bytes.
+        unsafe {
+            decode::p3_unshuffle_u16_stride1_chunk(
+                [p0.as_ptr().add(i), p1.as_ptr().add(i)],
+                dst.as_mut_ptr().add(i),
+            );
+        }
+        i += decode::P3_U16_STRIDE1_LANES;
+    }
+    i
+}
+
+/// Unshuffle one scanline of single-band `u16` (binary16) planes (MSB-first) into `dst`.
+pub(crate) fn unshuffle_row_u16_stride1(
+    planes: [&[u8]; 2],
+    dst: &mut [u16],
+    simd: Option<SimdToken>,
+) {
+    let n = dst.len();
+    let [p0, p1] = planes;
+    assert!(p0.len() >= n && p1.len() >= n);
+    #[allow(unused_mut)]
+    let mut i = 0usize;
+    #[cfg(any(
+        all(target_arch = "aarch64", target_feature = "neon"),
+        target_arch = "x86_64",
+        all(target_arch = "wasm32", target_feature = "simd128")
+    ))]
+    if let Some(_simd) = simd {
+        // SAFETY: the `SimdToken` proves SIMD availability; plane lengths asserted above.
+        i = unsafe { unshuffle_u16_stride1_simd([p0, p1], dst) };
+    }
+    let _ = simd;
+    while i < n {
+        dst[i] = u16::from_le_bytes([p1[i], p0[i]]);
+        i += 1;
+    }
+}
+
+/// SIMD 8-plane (MSB-first) -> `f64` transpose for one band.
+///
+/// # Safety
+/// On `x86_64`, caller must verify AVX2. Each plane in `planes` must have `>= dst.len()` bytes.
+#[cfg(any(
+    all(target_arch = "aarch64", target_feature = "neon"),
+    target_arch = "x86_64",
+    all(target_arch = "wasm32", target_feature = "simd128")
+))]
+#[cfg_attr(target_arch = "x86_64", target_feature(enable = "avx2"))]
+#[cfg_attr(not(target_arch = "x86_64"), inline(always))]
+unsafe fn unshuffle_f64_stride1_simd(planes: [&[u8]; 8], dst: &mut [f64]) -> usize {
+    use crate::simd::decode;
+    let n = dst.len();
+    let mut i = 0usize;
+    while i + decode::P3_F64_STRIDE1_LANES <= n {
+        // SAFETY: `i + P3_F64_STRIDE1_LANES <= n == dst.len()` and caller guarantees each plane
+        // has at least `n` bytes.
+        unsafe {
+            decode::p3_unshuffle_f64_stride1_chunk(
+                [
+                    planes[0].as_ptr().add(i),
+                    planes[1].as_ptr().add(i),
+                    planes[2].as_ptr().add(i),
+                    planes[3].as_ptr().add(i),
+                    planes[4].as_ptr().add(i),
+                    planes[5].as_ptr().add(i),
+                    planes[6].as_ptr().add(i),
+                    planes[7].as_ptr().add(i),
+                ],
+                dst.as_mut_ptr().add(i),
+            );
+        }
+        i += decode::P3_F64_STRIDE1_LANES;
+    }
+    i
+}
+
+/// Unshuffle one scanline of single-band `f64` planes (MSB-first) into `dst`.
+pub(crate) fn unshuffle_row_f64_stride1(
+    planes: [&[u8]; 8],
+    dst: &mut [f64],
+    simd: Option<SimdToken>,
+) {
+    let n = dst.len();
+    for p in &planes {
+        assert!(p.len() >= n);
+    }
+    #[allow(unused_mut)]
+    let mut i = 0usize;
+    #[cfg(any(
+        all(target_arch = "aarch64", target_feature = "neon"),
+        target_arch = "x86_64",
+        all(target_arch = "wasm32", target_feature = "simd128")
+    ))]
+    if let Some(_simd) = simd {
+        // SAFETY: the `SimdToken` proves SIMD availability; plane lengths asserted above.
+        i = unsafe { unshuffle_f64_stride1_simd(planes, dst) };
+    }
+    let _ = simd;
+    while i < n {
+        dst[i] = f64::from_le_bytes([
+            planes[7][i],
+            planes[6][i],
+            planes[5][i],
+            planes[4][i],
+            planes[3][i],
+            planes[2][i],
+            planes[1][i],
+            planes[0][i],
+        ]);
+        i += 1;
+    }
+}
+
 // ============================================================================
 // Byte-plane shuffle (4-plane SIMD transpose)
 // ============================================================================
@@ -962,6 +1275,110 @@ pub(crate) fn shuffle4_msb_first(src: &[u8], out: [&mut [u8]; 4], simd: Option<S
         o1[i] = src[i * 4 + 2];
         o2[i] = src[i * 4 + 1];
         o3[i] = src[i * 4];
+        i += 1;
+    }
+}
+
+/// NEON `vld2q_u8` 2-plane byte transpose: `out[0]` receives byte 1 (MSB), `out[1]` receives byte 0 (LSB).
+///
+/// # Safety
+/// `src.len() >= n * 2` and each `out[k]` points to `>= n` writable bytes.
+#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+unsafe fn shuffle2_msb_first_simd(src: &[u8], out: [*mut u8; 2], n: usize) -> usize {
+    use core::arch::aarch64::*;
+    let sp = src.as_ptr();
+    let mut i = 0usize;
+    while i + 16 <= n {
+        // SAFETY: NEON is mandatory on `aarch64`; `i + 16 <= n` and caller guarantees give 32
+        // readable bytes and 16 writable bytes per output plane.
+        unsafe {
+            let v = vld2q_u8(sp.add(i * 2));
+            vst1q_u8(out[0].add(i), v.1);
+            vst1q_u8(out[1].add(i), v.0);
+        }
+        i += 16;
+    }
+    i
+}
+
+/// Split 2-byte elements of `src` into two byte planes (`out[0]` = byte 1, `out[1]` = byte 0).
+pub(crate) fn shuffle2_msb_first(src: &[u8], out: [&mut [u8]; 2], simd: Option<SimdToken>) {
+    let [o0, o1] = out;
+    let n = (src.len() / 2).min(o0.len()).min(o1.len());
+    #[allow(unused_mut)]
+    let mut i = 0usize;
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    if let Some(_simd) = simd {
+        // SAFETY: the `SimdToken` proves NEON; `n` bounds `src` and both planes.
+        i = unsafe { shuffle2_msb_first_simd(src, [o0.as_mut_ptr(), o1.as_mut_ptr()], n) };
+    }
+    let _ = simd;
+    while i < n {
+        o0[i] = src[i * 2 + 1];
+        o1[i] = src[i * 2];
+        i += 1;
+    }
+}
+
+/// NEON `vld4q_u8` x 2 + `vuzp` 8-plane byte transpose: `out[0]` receives byte 7 (MSB),
+/// `out[7]` receives byte 0 (LSB).
+///
+/// # Safety
+/// `src.len() >= n * 8` and each `out[k]` points to `>= n` writable bytes.
+#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+unsafe fn shuffle8_msb_first_simd(src: &[u8], out: [*mut u8; 8], n: usize) -> usize {
+    use core::arch::aarch64::*;
+    let sp = src.as_ptr();
+    let mut i = 0usize;
+    while i + 16 <= n {
+        // SAFETY: NEON is mandatory on `aarch64`; `i + 16 <= n` and caller guarantees give 128
+        // readable bytes and 16 writable bytes per output plane.
+        unsafe {
+            let v0 = vld4q_u8(sp.add(i * 8));
+            let v1 = vld4q_u8(sp.add(i * 8 + 64));
+            vst1q_u8(out[7].add(i), vuzp1q_u8(v0.0, v1.0));
+            vst1q_u8(out[3].add(i), vuzp2q_u8(v0.0, v1.0));
+            vst1q_u8(out[6].add(i), vuzp1q_u8(v0.1, v1.1));
+            vst1q_u8(out[2].add(i), vuzp2q_u8(v0.1, v1.1));
+            vst1q_u8(out[5].add(i), vuzp1q_u8(v0.2, v1.2));
+            vst1q_u8(out[1].add(i), vuzp2q_u8(v0.2, v1.2));
+            vst1q_u8(out[4].add(i), vuzp1q_u8(v0.3, v1.3));
+            vst1q_u8(out[0].add(i), vuzp2q_u8(v0.3, v1.3));
+        }
+        i += 16;
+    }
+    i
+}
+
+/// Split 8-byte elements of `src` into eight byte planes (`out[0]` = byte 7, `out[7]` = byte 0).
+pub(crate) fn shuffle8_msb_first(src: &[u8], out: [&mut [u8]; 8], simd: Option<SimdToken>) {
+    let mut n = src.len() / 8;
+    for o in &out {
+        n = n.min(o.len());
+    }
+    #[allow(unused_mut)]
+    let mut i = 0usize;
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    if let Some(_simd) = simd {
+        let mut ptrs = [core::ptr::null_mut(); 8];
+        for (dst, o) in ptrs.iter_mut().zip(out.iter()) {
+            *dst = o.as_ptr().cast_mut();
+        }
+        // SAFETY: the `SimdToken` proves NEON; `n` bounds `src` and every plane (which are
+        // disjoint `&mut [u8]` slices).
+        i = unsafe { shuffle8_msb_first_simd(src, ptrs, n) };
+    }
+    let _ = simd;
+    while i < n {
+        let base = i * 8;
+        out[0][i] = src[base + 7];
+        out[1][i] = src[base + 6];
+        out[2][i] = src[base + 5];
+        out[3][i] = src[base + 4];
+        out[4][i] = src[base + 3];
+        out[5][i] = src[base + 2];
+        out[6][i] = src[base + 1];
+        out[7][i] = src[base];
         i += 1;
     }
 }

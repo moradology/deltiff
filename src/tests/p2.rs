@@ -1,5 +1,7 @@
 use super::{bytes, offsets, thin};
-use crate::predictor2::{decode_in_place, encode_in_place};
+use crate::predictor2::{
+    RowCodec, decode_in_place, decode_row_in_place, encode_in_place, encode_row_in_place,
+};
 use crate::{ByteOrder, Error, Layout, SampleWidth};
 
 const ORDERS: [ByteOrder; 2] = [ByteOrder::Little, ByteOrder::Big];
@@ -346,4 +348,93 @@ fn extreme_dimensions_with_tiny_buffers_are_rejected() {
         }
     }
     assert_eq!(buf, [0u8; 64]);
+}
+
+#[test]
+fn row_wise_and_row_codec_match_whole_tile_bit_for_bit() {
+    for sw in WIDTHS {
+        let bps = sw.bytes();
+        for spp in [1usize, 2, 3, 4, 5] {
+            for bo in ORDERS {
+                for &(w, h) in &[(0, 3), (1, 2), (7, 3), (16, 4), (33, 3), (64, 2)] {
+                    let l = lay(w, h, spp);
+                    let row_l = Layout::row(w, spp).unwrap();
+                    assert_eq!(row_l.samples_per_row(), w * spp);
+                    let len = l.byte_len(sw);
+                    let orig = bytes(len, (w * 41 + h * 7 + spp * 3 + bps) as u64);
+
+                    // Whole-tile reference
+                    let mut tile_enc = orig.clone();
+                    encode_in_place(&mut tile_enc, l, sw, bo).unwrap();
+
+                    // Row-by-row via RowCodec
+                    let codec = RowCodec::new(l, sw, bo);
+                    assert_eq!(codec.row_bytes(), l.row_bytes(sw));
+                    assert_eq!(codec.samples_per_pixel(), spp);
+                    assert_eq!(codec.sample_width(), sw);
+                    assert_eq!(codec.byte_order(), bo);
+
+                    let mut row_enc = orig.clone();
+                    if codec.row_bytes() > 0 {
+                        for row in row_enc.chunks_exact_mut(codec.row_bytes()) {
+                            codec.encode_row_in_place(row).unwrap();
+                        }
+                    } else {
+                        codec.encode_row_in_place(&mut []).unwrap();
+                    }
+                    assert_eq!(
+                        row_enc, tile_enc,
+                        "p2 encode {sw:?} spp={spp} {bo:?} {w}x{h}"
+                    );
+
+                    // Decode row-by-row via RowCodec
+                    let mut row_dec = tile_enc.clone();
+                    if codec.row_bytes() > 0 {
+                        for row in row_dec.chunks_exact_mut(codec.row_bytes()) {
+                            codec.decode_row_in_place(row).unwrap();
+                        }
+                    } else {
+                        codec.decode_row_in_place(&mut []).unwrap();
+                    }
+                    assert_eq!(row_dec, orig, "p2 decode {sw:?} spp={spp} {bo:?} {w}x{h}");
+
+                    // Free-function row APIs (with oversized buffer trailing sentinel)
+                    if h > 0 && codec.row_bytes() > 0 {
+                        let rb = codec.row_bytes();
+                        let mut one = vec![0xAAu8; rb + 7];
+                        one[..rb].copy_from_slice(&orig[..rb]);
+                        encode_row_in_place(&mut one, row_l, sw, bo).unwrap();
+                        assert_eq!(&one[..rb], &tile_enc[..rb]);
+                        assert!(one[rb..].iter().all(|&b| b == 0xAA));
+                        decode_row_in_place(&mut one, row_l, sw, bo).unwrap();
+                        assert_eq!(&one[..rb], &orig[..rb]);
+                        assert!(one[rb..].iter().all(|&b| b == 0xAA));
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn row_wise_rejects_short_buffers_without_mutating() {
+    let l = Layout::new(8, 0, 3).unwrap(); // height=0 ignored by row functions
+    let rb = l.row_bytes(SampleWidth::Two);
+    let mut short = vec![0x5Au8; rb - 1];
+    let err = Err(Error::BufferTooSmall {
+        needed: rb,
+        got: rb - 1,
+    });
+    assert_eq!(
+        decode_row_in_place(&mut short, l, SampleWidth::Two, ByteOrder::Little),
+        err
+    );
+    assert_eq!(
+        encode_row_in_place(&mut short, l, SampleWidth::Two, ByteOrder::Little),
+        err
+    );
+    let codec = RowCodec::new(l, SampleWidth::Two, ByteOrder::Little);
+    assert_eq!(codec.decode_row_in_place(&mut short), err);
+    assert_eq!(codec.encode_row_in_place(&mut short), err);
+    assert!(short.iter().all(|&b| b == 0x5A));
 }

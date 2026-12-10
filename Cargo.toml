@@ -18,6 +18,10 @@ std = []
 
 [dependencies]
 
+[[bench]]
+name = "row_fusion"
+harness = false
+
 [package.metadata.docs.rs]
 all-features = true
 rustdoc-args = ["--cfg", "docsrs"]

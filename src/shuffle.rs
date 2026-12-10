@@ -27,7 +27,7 @@
 //! # Ok::<(), tiff_predictor::Error>(())
 //! ```
 
-use crate::rows::{SimdToken, shuffle4_msb_first};
+use crate::rows::{SimdToken, shuffle2_msb_first, shuffle4_msb_first, shuffle8_msb_first};
 use crate::{Error, Result};
 
 /// Interleave two byte planes (`p0`, `p1`) of length `count` into `dst[..count * 2]`.
@@ -298,11 +298,7 @@ fn unshuffle_planes_8(planes: [&[u8]; 8], dst: &mut [u8]) {
 /// Split two-byte elements of `src` into byte planes `p0` (byte 0) and `p1` (byte 1).
 #[inline]
 fn shuffle_planes_2(src: &[u8], p0: &mut [u8], p1: &mut [u8]) {
-    let count = (src.len() / 2).min(p0.len()).min(p1.len());
-    for (i, e) in src.as_chunks::<2>().0.iter().take(count).enumerate() {
-        p0[i] = e[0];
-        p1[i] = e[1];
-    }
+    shuffle2_msb_first(src, [p1, p0], SimdToken::detect());
 }
 
 /// Split four-byte elements of `src` into byte planes (`p0` = byte 0 ... `p3` = byte 3).
@@ -310,6 +306,14 @@ fn shuffle_planes_2(src: &[u8], p0: &mut [u8], p1: &mut [u8]) {
 #[inline]
 fn shuffle_planes_4(src: &[u8], p0: &mut [u8], p1: &mut [u8], p2: &mut [u8], p3: &mut [u8]) {
     shuffle4_msb_first(src, [p3, p2, p1, p0], SimdToken::detect());
+}
+
+/// Split eight-byte elements of `src` into byte planes (`p0` = byte 0 ... `p7` = byte 7).
+/// Uses NEON when available.
+#[inline]
+fn shuffle_planes_8(src: &[u8], planes: [&mut [u8]; 8]) {
+    let [p0, p1, p2, p3, p4, p5, p6, p7] = planes;
+    shuffle8_msb_first(src, [p7, p6, p5, p4, p3, p2, p1, p0], SimdToken::detect());
 }
 
 /// Check that every plane has the same length `count` and the interleaved buffer is exactly
@@ -364,6 +368,9 @@ pub fn shuffle_planes<const N: usize>(src: &[u8], planes: [&mut [u8]; N]) -> Res
     match &mut planes[..] {
         [p0, p1] => shuffle_planes_2(src, p0, p1),
         [p0, p1, p2, p3] => shuffle_planes_4(src, p0, p1, p2, p3),
+        [p0, p1, p2, p3, p4, p5, p6, p7] => {
+            shuffle_planes_8(src, [p0, p1, p2, p3, p4, p5, p6, p7]);
+        }
         planes => {
             for (i, e) in src.as_chunks::<N>().0.iter().enumerate() {
                 for (plane, &byte) in planes.iter_mut().zip(e) {

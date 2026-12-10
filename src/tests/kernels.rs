@@ -314,3 +314,83 @@ fn row_kernels_on_misaligned_subslices_match_scalar() {
         }
     }
 }
+
+#[test]
+fn prefix_sum_stride4_simd_matches_scalar_exhaustive_tails_and_wrapping() {
+    let Some(tok) = SimdToken::detect() else {
+        return;
+    };
+    for len in (0..=68).chain([127, 128, 129, 255, 256, 257]) {
+        for p in 0..4u8 {
+            let input = pattern(len, p);
+            let (mut expected, mut got) = (input.clone(), input);
+            prefix_sum_scalar(&mut expected, 4);
+            prefix_sum_stride4(&mut got, Some(tok));
+            assert_eq!(got, expected, "stride4 len={len} pattern={p}");
+        }
+    }
+}
+
+#[test]
+fn unshuffle_f32_stride4_u16_f64_and_shuffle2_8_simd_match_scalar() {
+    let Some(tok) = SimdToken::detect() else {
+        return;
+    };
+    for &w in &[
+        0usize, 1, 2, 3, 7, 8, 15, 16, 17, 31, 32, 33, 48, 63, 64, 65,
+    ] {
+        // f32 stride-4
+        let raw4 = bytes(w * 4 * 4, (w * 17 + 1) as u64);
+        let spr4 = w * 4;
+        let planes4 = [
+            &raw4[..spr4],
+            &raw4[spr4..2 * spr4],
+            &raw4[2 * spr4..3 * spr4],
+            &raw4[3 * spr4..4 * spr4],
+        ];
+        let mut s = [vec![0f32; w], vec![0f32; w], vec![0f32; w], vec![0f32; w]];
+        let mut c = [vec![0f32; w], vec![0f32; w], vec![0f32; w], vec![0f32; w]];
+        for (out, flag) in [(&mut s, Some(tok)), (&mut c, None)] {
+            let [o0, o1, o2, o3] = out;
+            unshuffle_row_f32_stride4(planes4, [o0, o1, o2, o3], flag);
+        }
+        for band in 0..4 {
+            let sb: Vec<u32> = s[band].iter().map(|v| v.to_bits()).collect();
+            let cb: Vec<u32> = c[band].iter().map(|v| v.to_bits()).collect();
+            assert_eq!(sb, cb, "unshuffle_f32_stride4 w={w} band={band}");
+        }
+
+        // u16 stride-1 unshuffle & shuffle2
+        let raw2 = bytes(w * 2, (w * 23 + 2) as u64);
+        let planes2 = [&raw2[..w], &raw2[w..2 * w]];
+        let (mut u_simd, mut u_scalar) = (vec![0u16; w], vec![0u16; w]);
+        unshuffle_row_u16_stride1(planes2, &mut u_simd, Some(tok));
+        unshuffle_row_u16_stride1(planes2, &mut u_scalar, None);
+        assert_eq!(u_simd, u_scalar, "unshuffle_u16 w={w}");
+
+        let (mut s2_a, mut s2_b) = (vec![0u8; w], vec![0u8; w]);
+        let (mut c2_a, mut c2_b) = (vec![0u8; w], vec![0u8; w]);
+        shuffle2_msb_first(&raw2, [&mut s2_a, &mut s2_b], Some(tok));
+        shuffle2_msb_first(&raw2, [&mut c2_a, &mut c2_b], None);
+        assert_eq!((s2_a, s2_b), (c2_a, c2_b), "shuffle2 w={w}");
+
+        // f64 stride-1 unshuffle & shuffle8
+        let raw8 = bytes(w * 8, (w * 29 + 3) as u64);
+        let planes8: [&[u8]; 8] = std::array::from_fn(|k| &raw8[k * w..(k + 1) * w]);
+        let (mut f_simd, mut f_scalar) = (vec![0f64; w], vec![0f64; w]);
+        unshuffle_row_f64_stride1(planes8, &mut f_simd, Some(tok));
+        unshuffle_row_f64_stride1(planes8, &mut f_scalar, None);
+        let fb_simd: Vec<u64> = f_simd.iter().map(|v| v.to_bits()).collect();
+        let fb_scalar: Vec<u64> = f_scalar.iter().map(|v| v.to_bits()).collect();
+        assert_eq!(fb_simd, fb_scalar, "unshuffle_f64 w={w}");
+
+        let mut s8 = vec![vec![0u8; w]; 8];
+        let mut c8 = vec![vec![0u8; w]; 8];
+        for (planes, flag) in [(&mut s8, Some(tok)), (&mut c8, None)] {
+            let mut it = planes.iter_mut().map(|v| v.as_mut_slice());
+            let out: [&mut [u8]; 8] = std::array::from_fn(|_| it.next().unwrap());
+            shuffle8_msb_first(&raw8, out, flag);
+        }
+        assert_eq!(s8, c8, "shuffle8 w={w}");
+    }
+}

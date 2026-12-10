@@ -5,12 +5,20 @@
 //! chunky tile/strip bytes in the given [`ByteOrder`], so they work for every integer width
 //! (and for float data stored with Predictor 2, which differences the raw bit patterns).
 //!
+//! # Whole-tile vs. row-wise streaming
+//!
+//! * [`decode_in_place`] and [`encode_in_place`] process every scanline of a tile or strip.
+//! * [`decode_row_in_place`] and [`encode_row_in_place`] process a single scanline, allowing
+//!   streaming decoders to unfilter one row in L1 cache and immediately consume it (e.g. for
+//!   nodata checks, statistics, or slab scatter) without a second pass over the tile.
+//! * [`RowCodec`] hoists scanline geometry and SIMD feature detection once before a row loop.
+//!
 //! SIMD paths (AVX2 / NEON / wasm128, selected at runtime or compile time) cover:
 //!
 //! | operation | SIMD coverage |
 //! |-----------|---------------|
-//! | decode    | `u8` with 1 or 3 samples/pixel; little-endian `u16`/`u32` with 1 sample/pixel |
-//! | encode    | little-endian 1/2/4/8-byte with 1 sample/pixel; `u8` with 3 samples/pixel (AVX2, NEON) |
+//! | decode    | `u8` with 1, 3 or 4 samples/pixel; little-endian `u16`/`u32` with 1 sample/pixel |
+//! | encode    | little-endian 1/2/4/8-byte with 1 sample/pixel; `u8` with 3 or 4 samples/pixel (AVX2, NEON) |
 //!
 //! Everything else uses a scalar path with identical results.
 
@@ -18,25 +26,208 @@ use crate::error::check_len;
 use crate::rows::{SimdToken, decode_row_p2, encode_row_p2};
 use crate::{ByteOrder, Layout, Result, SampleWidth};
 
-/// Shared driver: validate `buf`, then run `row_fn` over every scanline.
+/// Pre-validated, SIMD-dispatched Predictor 2 scanline codec.
+///
+/// Constructing a `RowCodec` resolves SIMD feature detection and computes the scanline byte
+/// length once, so per-row calls in a streaming loop pay only a single length check before
+/// entering the kernel. `RowCodec` is a lightweight `Copy` value with no heap allocations.
+///
+/// # Examples
+/// ```
+/// use tiff_predictor::{predictor2, ByteOrder, Layout, SampleWidth};
+///
+/// let layout = Layout::new(4, 2, 1)?;
+/// let codec = predictor2::RowCodec::new(layout, SampleWidth::One, ByteOrder::Little);
+/// assert_eq!(codec.row_bytes(), 4);
+///
+/// let mut tile = [10u8, 1, 1, 1, 20, 2, 2, 2];
+/// for row in tile.chunks_exact_mut(codec.row_bytes()) {
+///     codec.decode_row_in_place(row)?;
+/// }
+/// assert_eq!(tile, [10, 11, 12, 13, 20, 22, 24, 26]);
+/// # Ok::<(), tiff_predictor::Error>(())
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RowCodec {
+    row_bytes: usize,
+    spp: usize,
+    width: SampleWidth,
+    order: ByteOrder,
+    simd: Option<SimdToken>,
+}
+
+impl RowCodec {
+    /// Create a Predictor 2 scanline codec for `layout`, `width` and `order`.
+    ///
+    /// Only `layout.width()` and `layout.samples_per_pixel()` are used; `layout.height()` is
+    /// ignored.
+    #[inline]
+    #[must_use]
+    pub fn new(layout: Layout, width: SampleWidth, order: ByteOrder) -> Self {
+        Self {
+            row_bytes: layout.row_bytes(width),
+            spp: layout.samples_per_pixel(),
+            width,
+            order,
+            simd: SimdToken::detect(),
+        }
+    }
+
+    /// Bytes in one scanline: `width * samples_per_pixel * sample_width.bytes()`.
+    #[inline]
+    #[must_use]
+    pub const fn row_bytes(&self) -> usize {
+        self.row_bytes
+    }
+
+    /// Interleaved samples per pixel (differencing stride).
+    #[inline]
+    #[must_use]
+    pub const fn samples_per_pixel(&self) -> usize {
+        self.spp
+    }
+
+    /// Width of one sample in bytes.
+    #[inline]
+    #[must_use]
+    pub const fn sample_width(&self) -> SampleWidth {
+        self.width
+    }
+
+    /// Byte order of multi-byte samples.
+    #[inline]
+    #[must_use]
+    pub const fn byte_order(&self) -> ByteOrder {
+        self.order
+    }
+
+    #[inline(always)]
+    fn decode_row_exact(&self, row: &mut [u8]) {
+        decode_row_p2(row, self.spp, self.width, self.order, self.simd);
+    }
+
+    #[inline(always)]
+    fn encode_row_exact(&self, row: &mut [u8]) {
+        encode_row_p2(row, self.spp, self.width, self.order, self.simd);
+    }
+
+    /// Undo horizontal differencing (Predictor 2) in place on a single scanline.
+    ///
+    /// `row` must hold at least [`Self::row_bytes`] bytes; trailing bytes are left untouched.
+    ///
+    /// # Errors
+    /// [`Error::BufferTooSmall`](crate::Error::BufferTooSmall) if `row` is shorter than
+    /// [`Self::row_bytes`]; `row` is then left unmodified.
+    #[inline]
+    pub fn decode_row_in_place(&self, row: &mut [u8]) -> Result<()> {
+        check_len(self.row_bytes, row.len())?;
+        if self.row_bytes > 0 {
+            self.decode_row_exact(&mut row[..self.row_bytes]);
+        }
+        Ok(())
+    }
+
+    /// Apply horizontal differencing (Predictor 2) in place on a single scanline; the inverse
+    /// of [`Self::decode_row_in_place`].
+    ///
+    /// `row` must hold at least [`Self::row_bytes`] bytes; trailing bytes are left untouched.
+    ///
+    /// # Errors
+    /// [`Error::BufferTooSmall`](crate::Error::BufferTooSmall) if `row` is shorter than
+    /// [`Self::row_bytes`]; `row` is then left unmodified.
+    #[inline]
+    pub fn encode_row_in_place(&self, row: &mut [u8]) -> Result<()> {
+        check_len(self.row_bytes, row.len())?;
+        if self.row_bytes > 0 {
+            self.encode_row_exact(&mut row[..self.row_bytes]);
+        }
+        Ok(())
+    }
+}
+
+/// Shared whole-tile driver: validate `buf`, construct a [`RowCodec`] once, then run `row_fn`
+/// over every scanline.
 fn for_each_row(
     buf: &mut [u8],
     layout: Layout,
     width: SampleWidth,
     order: ByteOrder,
-    row_fn: impl Fn(&mut [u8], usize, SampleWidth, ByteOrder, Option<SimdToken>),
+    row_fn: impl Fn(&RowCodec, &mut [u8]),
 ) -> Result<()> {
     let total = layout.byte_len(width);
     check_len(total, buf.len())?;
     if total == 0 {
         return Ok(());
     }
-    let simd = SimdToken::detect();
-    let spp = layout.samples_per_pixel();
-    for row in buf[..total].chunks_exact_mut(layout.row_bytes(width)) {
-        row_fn(row, spp, width, order, simd);
+    let codec = RowCodec::new(layout, width, order);
+    for row in buf[..total].chunks_exact_mut(codec.row_bytes()) {
+        row_fn(&codec, row);
     }
     Ok(())
+}
+
+/// Undo horizontal differencing (Predictor 2) in place on a single scanline.
+///
+/// `row` must hold at least [`layout.row_bytes(width)`](Layout::row_bytes) bytes of chunky
+/// samples in the given byte order; trailing bytes are left untouched. Only `layout.width()`
+/// and `layout.samples_per_pixel()` are used (`layout.height()` is ignored).
+///
+/// For decoding many rows in a loop, prefer [`RowCodec`] to hoist SIMD feature detection.
+///
+/// # Errors
+/// [`Error::BufferTooSmall`](crate::Error::BufferTooSmall) if `row` is too short; `row` is
+/// then left unmodified.
+///
+/// # Examples
+/// ```
+/// use tiff_predictor::{predictor2, ByteOrder, Layout, SampleWidth};
+///
+/// let layout = Layout::row(4, 1)?;
+/// let mut row = [10u8, 5, 2, 1];
+/// predictor2::decode_row_in_place(&mut row, layout, SampleWidth::One, ByteOrder::Little)?;
+/// assert_eq!(row, [10, 15, 17, 18]);
+/// # Ok::<(), tiff_predictor::Error>(())
+/// ```
+#[inline]
+pub fn decode_row_in_place(
+    row: &mut [u8],
+    layout: Layout,
+    width: SampleWidth,
+    order: ByteOrder,
+) -> Result<()> {
+    RowCodec::new(layout, width, order).decode_row_in_place(row)
+}
+
+/// Apply horizontal differencing (Predictor 2) in place on a single scanline; the inverse of
+/// [`decode_row_in_place`].
+///
+/// `row` must hold at least [`layout.row_bytes(width)`](Layout::row_bytes) bytes; trailing
+/// bytes are left untouched. Only `layout.width()` and `layout.samples_per_pixel()` are used
+/// (`layout.height()` is ignored).
+///
+/// For encoding many rows in a loop, prefer [`RowCodec`] to hoist SIMD feature detection.
+///
+/// # Errors
+/// Same as [`decode_row_in_place`].
+///
+/// # Examples
+/// ```
+/// use tiff_predictor::{predictor2, ByteOrder, Layout, SampleWidth};
+///
+/// let layout = Layout::row(4, 1)?;
+/// let mut row = [10u8, 15, 17, 18];
+/// predictor2::encode_row_in_place(&mut row, layout, SampleWidth::One, ByteOrder::Little)?;
+/// assert_eq!(row, [10, 5, 2, 1]);
+/// # Ok::<(), tiff_predictor::Error>(())
+/// ```
+#[inline]
+pub fn encode_row_in_place(
+    row: &mut [u8],
+    layout: Layout,
+    width: SampleWidth,
+    order: ByteOrder,
+) -> Result<()> {
+    RowCodec::new(layout, width, order).encode_row_in_place(row)
 }
 
 /// Undo horizontal differencing (Predictor 2) in place.
@@ -69,7 +260,7 @@ pub fn decode_in_place(
     width: SampleWidth,
     order: ByteOrder,
 ) -> Result<()> {
-    for_each_row(buf, layout, width, order, decode_row_p2)
+    for_each_row(buf, layout, width, order, RowCodec::decode_row_exact)
 }
 
 /// Apply horizontal differencing (Predictor 2) in place; the inverse of [`decode_in_place`].
@@ -96,5 +287,5 @@ pub fn encode_in_place(
     width: SampleWidth,
     order: ByteOrder,
 ) -> Result<()> {
-    for_each_row(buf, layout, width, order, encode_row_p2)
+    for_each_row(buf, layout, width, order, RowCodec::encode_row_exact)
 }

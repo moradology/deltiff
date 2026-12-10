@@ -7,10 +7,10 @@
 //!
 //! | item | what |
 //! |------|------|
-//! | [`predictor2`] | in-place decode/encode of horizontal differencing for 1/2/4/8-byte samples, either byte order |
-//! | [`predictor3`] | floating-point predictor decode to band-planar `f32`/`f64`/binary16 and encode from them |
+//! | [`predictor2`] | whole-tile and row-wise in-place decode/encode of horizontal differencing (`RowCodec` for hoisted SIMD dispatch) |
+//! | [`predictor3`] | whole-tile and row-wise floating-point predictor decode to band-planar `f32`/`f64`/binary16 and encode from them (`RowCodec`) |
 //! | [`shuffle`]    | `N`-byte plane shuffle and unshuffle (vector kernels for 2/4/8) |
-//! | [`Layout`], [`SampleWidth`], [`FloatWidth`], [`ByteOrder`] | validated tile/strip geometry and sample formats |
+//! | [`Layout`], [`SampleWidth`], [`FloatWidth`], [`ByteOrder`] | validated tile/strip/scanline geometry and sample formats |
 //! | [`f16_to_f32`], [`f32_to_f16_bits`] | IEEE binary16 conversion helpers |
 //!
 //! # Quickstart

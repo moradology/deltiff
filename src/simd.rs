@@ -158,6 +158,8 @@ pub(crate) mod decode {
     pub(crate) type P2U16Carry = uint16x8_t;
 
     pub(crate) const P3_STRIDE1_LANES: usize = 16;
+    pub(crate) const P3_U16_STRIDE1_LANES: usize = 16;
+    pub(crate) const P3_F64_STRIDE1_LANES: usize = 16;
 
     #[inline(always)]
     pub(crate) unsafe fn carry1_zero() -> Carry1 {
@@ -177,9 +179,27 @@ pub(crate) mod decode {
             v = vaddq_u8(v, vextq_u8::<14>(zero, v));
             v = vaddq_u8(v, vextq_u8::<12>(zero, v));
             v = vaddq_u8(v, vextq_u8::<8>(zero, v));
-            v = vaddq_u8(v, *carry);
-            vst1q_u8(ptr, v);
-            *carry = vdupq_laneq_u8::<15>(v);
+            let bcast = vdupq_laneq_u8::<15>(v);
+            let out = vaddq_u8(v, *carry);
+            vst1q_u8(ptr, out);
+            *carry = vaddq_u8(*carry, bcast);
+        }
+    }
+
+    /// # Safety
+    /// `ptr` must be valid for 16 bytes of reads and writes.
+    #[inline(always)]
+    pub(crate) unsafe fn prefix_sum_u8_stride4_16(ptr: *mut u8, carry: &mut Carry1) {
+        // SAFETY: the caller guarantees 16 readable/writable bytes at `ptr`; accesses are unaligned.
+        unsafe {
+            let zero = vdupq_n_u8(0);
+            let mut v = vld1q_u8(ptr);
+            v = vaddq_u8(v, vextq_u8::<12>(zero, v));
+            v = vaddq_u8(v, vextq_u8::<8>(zero, v));
+            let bcast = vreinterpretq_u8_u32(vdupq_laneq_u32::<3>(vreinterpretq_u32_u8(v)));
+            let out = vaddq_u8(v, *carry);
+            vst1q_u8(ptr, out);
+            *carry = vaddq_u8(*carry, bcast);
         }
     }
 
@@ -198,9 +218,10 @@ pub(crate) mod decode {
             ch = vaddq_u8(ch, vextq_u8::<14>(zero, ch));
             ch = vaddq_u8(ch, vextq_u8::<12>(zero, ch));
             ch = vaddq_u8(ch, vextq_u8::<8>(zero, ch));
-            ch = vaddq_u8(ch, *carry);
-            *carry = vdupq_laneq_u8::<15>(ch);
-            ch
+            let bcast = vdupq_laneq_u8::<15>(ch);
+            let out = vaddq_u8(ch, *carry);
+            *carry = vaddq_u8(*carry, bcast);
+            out
         }
     }
 
@@ -247,9 +268,10 @@ pub(crate) mod decode {
             let mut v = vreinterpretq_u32_u8(vld1q_u8(src_ptr));
             v = vaddq_u32(v, vextq_u32::<3>(zero, v));
             v = vaddq_u32(v, vextq_u32::<2>(zero, v));
-            v = vaddq_u32(v, *carry);
-            *carry = vdupq_laneq_u32::<3>(v);
-            vst1q_u8(dst_ptr, vreinterpretq_u8_u32(v));
+            let bcast = vdupq_laneq_u32::<3>(v);
+            let out = vaddq_u32(v, *carry);
+            *carry = vaddq_u32(*carry, bcast);
+            vst1q_u8(dst_ptr, vreinterpretq_u8_u32(out));
         }
     }
 
@@ -277,9 +299,10 @@ pub(crate) mod decode {
             v = vaddq_u16(v, vextq_u16::<7>(zero, v));
             v = vaddq_u16(v, vextq_u16::<6>(zero, v));
             v = vaddq_u16(v, vextq_u16::<4>(zero, v));
-            v = vaddq_u16(v, *carry);
-            *carry = vdupq_laneq_u16::<7>(v);
-            vst1q_u8(dst_ptr, vreinterpretq_u8_u16(v));
+            let bcast = vdupq_laneq_u16::<7>(v);
+            let out = vaddq_u16(v, *carry);
+            *carry = vaddq_u16(*carry, bcast);
+            vst1q_u8(dst_ptr, vreinterpretq_u8_u16(out));
         }
     }
 
@@ -355,6 +378,79 @@ pub(crate) mod decode {
             transpose_and_store_16_f32([d3.2, d2.2, d1.2, d0.2], dsts[2]);
         }
     }
+
+    /// # Safety
+    /// each plane pointer must be valid for 64 bytes of reads and each `dsts[k]` for 16 `f32` writes.
+    #[inline(always)]
+    pub(crate) unsafe fn p3_unshuffle_stride4_16(planes: [*const u8; 4], dsts: [*mut f32; 4]) {
+        // SAFETY: the caller guarantees 64 readable bytes per plane and 16 writable `f32`s per destination, exactly what the callees require.
+        unsafe {
+            let [p0, p1, p2, p3] = planes;
+            let d3 = vld4q_u8(p3);
+            let d2 = vld4q_u8(p2);
+            let d1 = vld4q_u8(p1);
+            let d0 = vld4q_u8(p0);
+            transpose_and_store_16_f32([d3.0, d2.0, d1.0, d0.0], dsts[0]);
+            transpose_and_store_16_f32([d3.1, d2.1, d1.1, d0.1], dsts[1]);
+            transpose_and_store_16_f32([d3.2, d2.2, d1.2, d0.2], dsts[2]);
+            transpose_and_store_16_f32([d3.3, d2.3, d1.3, d0.3], dsts[3]);
+        }
+    }
+
+    /// Interleave 2 MSB-first byte planes (`[p0, p1]`) into 16 little-endian `u16` samples.
+    ///
+    /// # Safety
+    /// each plane pointer must be valid for `P3_U16_STRIDE1_LANES` bytes of reads and `dst`
+    /// for `P3_U16_STRIDE1_LANES` `u16` writes.
+    #[inline(always)]
+    pub(crate) unsafe fn p3_unshuffle_u16_stride1_chunk(planes: [*const u8; 2], dst: *mut u16) {
+        // SAFETY: the caller guarantees 16 readable bytes per plane and 32 writable bytes at `dst`; accesses are unaligned.
+        unsafe {
+            let [p0, p1] = planes;
+            let b0 = vld1q_u8(p1); // LSB
+            let b1 = vld1q_u8(p0); // MSB
+            let lo = vzip1q_u8(b0, b1);
+            let hi = vzip2q_u8(b0, b1);
+            let d = dst as *mut u8;
+            vst1q_u8(d, lo);
+            vst1q_u8(d.add(16), hi);
+        }
+    }
+
+    /// Interleave 8 MSB-first byte planes (`[p0..p7]`) into 16 little-endian `f64` samples.
+    ///
+    /// # Safety
+    /// each plane pointer must be valid for `P3_F64_STRIDE1_LANES` bytes of reads and `dst`
+    /// for `P3_F64_STRIDE1_LANES` `f64` writes.
+    #[inline(always)]
+    pub(crate) unsafe fn p3_unshuffle_f64_stride1_chunk(planes: [*const u8; 8], dst: *mut f64) {
+        // SAFETY: the caller guarantees 16 readable bytes per plane and 128 writable bytes at `dst`; accesses are unaligned.
+        unsafe {
+            let [p0, p1, p2, p3, p4, p5, p6, p7] = planes;
+            let b0 = vld1q_u8(p7);
+            let b1 = vld1q_u8(p6);
+            let b2 = vld1q_u8(p5);
+            let b3 = vld1q_u8(p4);
+            let b4 = vld1q_u8(p3);
+            let b5 = vld1q_u8(p2);
+            let b6 = vld1q_u8(p1);
+            let b7 = vld1q_u8(p0);
+
+            let lo0 = vzip1q_u8(b0, b4);
+            let lo1 = vzip1q_u8(b1, b5);
+            let lo2 = vzip1q_u8(b2, b6);
+            let lo3 = vzip1q_u8(b3, b7);
+
+            let hi0 = vzip2q_u8(b0, b4);
+            let hi1 = vzip2q_u8(b1, b5);
+            let hi2 = vzip2q_u8(b2, b6);
+            let hi3 = vzip2q_u8(b3, b7);
+
+            let d = dst as *mut u8;
+            vst4q_u8(d, uint8x16x4_t(lo0, lo1, lo2, lo3));
+            vst4q_u8(d.add(64), uint8x16x4_t(hi0, hi1, hi2, hi3));
+        }
+    }
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -372,6 +468,8 @@ pub(crate) mod decode {
     pub(crate) type P2U16Carry = __m128i;
 
     pub(crate) const P3_STRIDE1_LANES: usize = 32;
+    pub(crate) const P3_U16_STRIDE1_LANES: usize = 32;
+    pub(crate) const P3_F64_STRIDE1_LANES: usize = 16;
 
     #[target_feature(enable = "avx2")]
     #[inline]
@@ -391,10 +489,27 @@ pub(crate) mod decode {
         v = _mm_add_epi8(v, _mm_slli_si128::<2>(v));
         v = _mm_add_epi8(v, _mm_slli_si128::<4>(v));
         v = _mm_add_epi8(v, _mm_slli_si128::<8>(v));
-        v = _mm_add_epi8(v, *carry);
+        let bcast = _mm_shuffle_epi8(v, bcast_last);
+        let out = _mm_add_epi8(v, *carry);
         // SAFETY: the caller guarantees 16 readable/writable bytes at `ptr`; accesses are unaligned.
-        unsafe { _mm_storeu_si128(ptr as *mut __m128i, v) };
-        *carry = _mm_shuffle_epi8(v, bcast_last);
+        unsafe { _mm_storeu_si128(ptr as *mut __m128i, out) };
+        *carry = _mm_add_epi8(*carry, bcast);
+    }
+
+    /// # Safety
+    /// `ptr` must be valid for 16 bytes of reads and writes.
+    #[target_feature(enable = "avx2")]
+    #[inline]
+    pub(crate) unsafe fn prefix_sum_u8_stride4_16(ptr: *mut u8, carry: &mut Carry1) {
+        // SAFETY: the caller guarantees 16 readable/writable bytes at `ptr`; accesses are unaligned.
+        let mut v = unsafe { _mm_loadu_si128(ptr as *const __m128i) };
+        v = _mm_add_epi8(v, _mm_slli_si128::<4>(v));
+        v = _mm_add_epi8(v, _mm_slli_si128::<8>(v));
+        let bcast = _mm_shuffle_epi32::<0xFF>(v);
+        let out = _mm_add_epi8(v, *carry);
+        // SAFETY: the caller guarantees 16 readable/writable bytes at `ptr`; accesses are unaligned.
+        unsafe { _mm_storeu_si128(ptr as *mut __m128i, out) };
+        *carry = _mm_add_epi8(*carry, bcast);
     }
 
     #[target_feature(enable = "avx2")]
@@ -413,13 +528,14 @@ pub(crate) mod decode {
         let mut v = unsafe { _mm_loadu_si128(ptr as *const __m128i) };
         v = _mm_add_epi8(v, _mm_slli_si128::<3>(v));
         v = _mm_add_epi8(v, _mm_slli_si128::<6>(v));
-        v = _mm_add_epi8(v, *carry);
+        let bcast = _mm_shuffle_epi8(v, bcast_last3);
+        let out = _mm_add_epi8(v, *carry);
         // SAFETY: the caller guarantees `STRIDE3_READ_BYTES` readable/writable bytes at `ptr` (writes touch no more than that); accesses are unaligned.
         unsafe {
-            _mm_storel_epi64(ptr as *mut __m128i, v);
-            (ptr.add(8) as *mut i32).write_unaligned(_mm_extract_epi32::<2>(v));
+            _mm_storel_epi64(ptr as *mut __m128i, out);
+            (ptr.add(8) as *mut i32).write_unaligned(_mm_extract_epi32::<2>(out));
         }
-        *carry = _mm_shuffle_epi8(v, bcast_last3);
+        *carry = _mm_add_epi8(*carry, bcast);
     }
 
     // ---- Predictor 2 F32 ----
@@ -451,9 +567,10 @@ pub(crate) mod decode {
         v = _mm256_add_epi32(v, _mm256_slli_si256::<8>(v));
         let hi_carry = _mm256_shuffle_epi32::<0xFF>(_mm256_permute2x128_si256::<0x08>(v, v));
         v = _mm256_add_epi32(v, hi_carry);
-        v = _mm256_add_epi32(v, *carry);
-        *carry = _mm256_shuffle_epi32::<0xFF>(_mm256_permute2x128_si256::<0x11>(v, v));
-        let fv = _mm256_castsi256_ps(v);
+        let bcast = _mm256_shuffle_epi32::<0xFF>(_mm256_permute2x128_si256::<0x11>(v, v));
+        let out = _mm256_add_epi32(v, *carry);
+        *carry = _mm256_add_epi32(*carry, bcast);
+        let fv = _mm256_castsi256_ps(out);
         // SAFETY: the caller guarantees `P2_F32_LANES * 4` readable bytes at `src_ptr` and writable bytes at `dst_ptr`; accesses are unaligned.
         unsafe { _mm256_storeu_ps(dst_ptr as *mut f32, fv) };
     }
@@ -480,15 +597,16 @@ pub(crate) mod decode {
         v = _mm_add_epi16(v, _mm_slli_si128::<2>(v));
         v = _mm_add_epi16(v, _mm_slli_si128::<4>(v));
         v = _mm_add_epi16(v, _mm_slli_si128::<8>(v));
-        v = _mm_add_epi16(v, *carry);
-        *carry = _mm_shuffle_epi8(
+        let bcast = _mm_shuffle_epi8(
             v,
             _mm_setr_epi8(
                 14, 15, 14, 15, 14, 15, 14, 15, 14, 15, 14, 15, 14, 15, 14, 15,
             ),
         );
+        let out = _mm_add_epi16(v, *carry);
+        *carry = _mm_add_epi16(*carry, bcast);
         // SAFETY: the caller guarantees 16 readable bytes at `src_ptr` and 16 writable bytes at `dst_ptr`; accesses are unaligned.
-        unsafe { _mm_storeu_si128(dst_ptr as *mut __m128i, v) };
+        unsafe { _mm_storeu_si128(dst_ptr as *mut __m128i, out) };
     }
 
     // ---- Predictor 3 Byte Unshuffle ----
@@ -618,6 +736,89 @@ pub(crate) mod decode {
             transpose_store_16([d3.2, d2.2, d1.2, d0.2], dsts[2]);
         }
     }
+
+    /// Interleave 2 MSB-first byte planes (`[p0, p1]`) into 32 little-endian `u16` samples.
+    ///
+    /// # Safety
+    /// each plane pointer must be valid for `P3_U16_STRIDE1_LANES` bytes of reads and `dst`
+    /// for `P3_U16_STRIDE1_LANES` `u16` writes.
+    #[target_feature(enable = "avx2")]
+    #[inline]
+    pub(crate) unsafe fn p3_unshuffle_u16_stride1_chunk(planes: [*const u8; 2], dst: *mut u16) {
+        let [p0, p1] = planes;
+        // SAFETY: caller guarantees 32 readable bytes per plane.
+        let (b0, b1) = unsafe {
+            (
+                _mm256_loadu_si256(p1 as *const __m256i),
+                _mm256_loadu_si256(p0 as *const __m256i),
+            )
+        };
+        let lo = _mm256_unpacklo_epi8(b0, b1);
+        let hi = _mm256_unpackhi_epi8(b0, b1);
+        let out0 = _mm256_permute2x128_si256::<0x20>(lo, hi);
+        let out1 = _mm256_permute2x128_si256::<0x31>(lo, hi);
+        let d = dst as *mut u8;
+        // SAFETY: caller guarantees 64 writable bytes at `dst`.
+        unsafe {
+            _mm256_storeu_si256(d as *mut __m256i, out0);
+            _mm256_storeu_si256(d.add(32) as *mut __m256i, out1);
+        }
+    }
+
+    /// Interleave 8 MSB-first byte planes (`[p0..p7]`) into 16 little-endian `f64` samples.
+    ///
+    /// # Safety
+    /// each plane pointer must be valid for `P3_F64_STRIDE1_LANES` bytes of reads and `dst`
+    /// for `P3_F64_STRIDE1_LANES` `f64` writes.
+    #[target_feature(enable = "avx2")]
+    #[inline]
+    pub(crate) unsafe fn p3_unshuffle_f64_stride1_chunk(planes: [*const u8; 8], dst: *mut f64) {
+        let [p0, p1, p2, p3, p4, p5, p6, p7] = planes;
+        // SAFETY: caller guarantees 16 readable bytes per plane.
+        let (b0, b1, b2, b3, b4, b5, b6, b7) = unsafe {
+            (
+                _mm_loadu_si128(p7 as *const __m128i),
+                _mm_loadu_si128(p6 as *const __m128i),
+                _mm_loadu_si128(p5 as *const __m128i),
+                _mm_loadu_si128(p4 as *const __m128i),
+                _mm_loadu_si128(p3 as *const __m128i),
+                _mm_loadu_si128(p2 as *const __m128i),
+                _mm_loadu_si128(p1 as *const __m128i),
+                _mm_loadu_si128(p0 as *const __m128i),
+            )
+        };
+        let s01_lo = _mm_unpacklo_epi8(b0, b1);
+        let s01_hi = _mm_unpackhi_epi8(b0, b1);
+        let s23_lo = _mm_unpacklo_epi8(b2, b3);
+        let s23_hi = _mm_unpackhi_epi8(b2, b3);
+        let s45_lo = _mm_unpacklo_epi8(b4, b5);
+        let s45_hi = _mm_unpackhi_epi8(b4, b5);
+        let s67_lo = _mm_unpacklo_epi8(b6, b7);
+        let s67_hi = _mm_unpackhi_epi8(b6, b7);
+
+        let q0_0 = _mm_unpacklo_epi16(s01_lo, s23_lo);
+        let q0_1 = _mm_unpackhi_epi16(s01_lo, s23_lo);
+        let q0_2 = _mm_unpacklo_epi16(s01_hi, s23_hi);
+        let q0_3 = _mm_unpackhi_epi16(s01_hi, s23_hi);
+
+        let q1_0 = _mm_unpacklo_epi16(s45_lo, s67_lo);
+        let q1_1 = _mm_unpackhi_epi16(s45_lo, s67_lo);
+        let q1_2 = _mm_unpacklo_epi16(s45_hi, s67_hi);
+        let q1_3 = _mm_unpackhi_epi16(s45_hi, s67_hi);
+
+        let d = dst as *mut u8;
+        // SAFETY: caller guarantees 128 writable bytes at `dst`.
+        unsafe {
+            _mm_storeu_si128(d as *mut __m128i, _mm_unpacklo_epi32(q0_0, q1_0));
+            _mm_storeu_si128(d.add(16) as *mut __m128i, _mm_unpackhi_epi32(q0_0, q1_0));
+            _mm_storeu_si128(d.add(32) as *mut __m128i, _mm_unpacklo_epi32(q0_1, q1_1));
+            _mm_storeu_si128(d.add(48) as *mut __m128i, _mm_unpackhi_epi32(q0_1, q1_1));
+            _mm_storeu_si128(d.add(64) as *mut __m128i, _mm_unpacklo_epi32(q0_2, q1_2));
+            _mm_storeu_si128(d.add(80) as *mut __m128i, _mm_unpackhi_epi32(q0_2, q1_2));
+            _mm_storeu_si128(d.add(96) as *mut __m128i, _mm_unpacklo_epi32(q0_3, q1_3));
+            _mm_storeu_si128(d.add(112) as *mut __m128i, _mm_unpackhi_epi32(q0_3, q1_3));
+        }
+    }
 }
 
 #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
@@ -635,6 +836,8 @@ pub(crate) mod decode {
     pub(crate) type P2U16Carry = v128;
 
     pub(crate) const P3_STRIDE1_LANES: usize = 16;
+    pub(crate) const P3_U16_STRIDE1_LANES: usize = 16;
+    pub(crate) const P3_F64_STRIDE1_LANES: usize = 16;
 
     #[inline(always)]
     pub(crate) unsafe fn carry1_zero() -> Carry1 {
@@ -673,11 +876,40 @@ pub(crate) mod decode {
                     zero, v,
                 ),
             );
-            v = u8x16_add(v, *carry);
-            v128_store(ptr as *mut v128, v);
-            *carry = i8x16_shuffle::<15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15>(
-                v, v,
+            let bcast =
+                i8x16_shuffle::<15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15>(
+                    v, v,
+                );
+            let out = u8x16_add(v, *carry);
+            v128_store(ptr as *mut v128, out);
+            *carry = u8x16_add(*carry, bcast);
+        }
+    }
+
+    /// # Safety
+    /// `ptr` must be valid for 16 bytes of reads and writes.
+    #[inline(always)]
+    pub(crate) unsafe fn prefix_sum_u8_stride4_16(ptr: *mut u8, carry: &mut Carry1) {
+        let zero = u8x16_splat(0);
+        // SAFETY: the caller guarantees 16 readable/writable bytes at `ptr`; accesses are unaligned.
+        unsafe {
+            let mut v = v128_load(ptr as *const v128);
+            v = u8x16_add(
+                v,
+                i8x16_shuffle::<12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27>(
+                    zero, v,
+                ),
             );
+            v = u8x16_add(
+                v,
+                i8x16_shuffle::<8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23>(
+                    zero, v,
+                ),
+            );
+            let bcast = u32x4_shuffle::<3, 3, 3, 3>(v, v);
+            let out = u8x16_add(v, *carry);
+            v128_store(ptr as *mut v128, out);
+            *carry = u8x16_add(*carry, bcast);
         }
     }
 
@@ -706,12 +938,13 @@ pub(crate) mod decode {
                     zero, v,
                 ),
             );
-            v = u8x16_add(v, *carry);
-            v128_store64_lane::<0>(v, ptr as *mut u64);
-            v128_store32_lane::<2>(v, ptr.add(8) as *mut u32);
-            *carry = i8x16_shuffle::<9, 10, 11, 9, 10, 11, 9, 10, 11, 9, 10, 11, 16, 16, 16, 16>(
+            let bcast = i8x16_shuffle::<9, 10, 11, 9, 10, 11, 9, 10, 11, 9, 10, 11, 16, 16, 16, 16>(
                 v, zero,
             );
+            let out = u8x16_add(v, *carry);
+            v128_store64_lane::<0>(out, ptr as *mut u64);
+            v128_store32_lane::<2>(out, ptr.add(8) as *mut u32);
+            *carry = u8x16_add(*carry, bcast);
         }
     }
 
@@ -741,10 +974,10 @@ pub(crate) mod decode {
             let mut v = v128_load(src_ptr as *const v128);
             v = u32x4_add(v, u32x4_shuffle::<3, 4, 5, 6>(zero, v));
             v = u32x4_add(v, u32x4_shuffle::<2, 3, 4, 5>(zero, v));
-            v = u32x4_add(v, *carry);
-            *carry = u32x4_shuffle::<3, 3, 3, 3>(v, v);
-            let fv = v;
-            v128_store(dst_ptr as *mut v128, fv);
+            let bcast = u32x4_shuffle::<3, 3, 3, 3>(v, v);
+            let out = u32x4_add(v, *carry);
+            *carry = u32x4_add(*carry, bcast);
+            v128_store(dst_ptr as *mut v128, out);
         }
     }
 
@@ -770,9 +1003,10 @@ pub(crate) mod decode {
             v = u16x8_add(v, u16x8_shuffle::<7, 8, 9, 10, 11, 12, 13, 14>(zero, v));
             v = u16x8_add(v, u16x8_shuffle::<6, 7, 8, 9, 10, 11, 12, 13>(zero, v));
             v = u16x8_add(v, u16x8_shuffle::<4, 5, 6, 7, 8, 9, 10, 11>(zero, v));
-            v = u16x8_add(v, *carry);
-            *carry = u16x8_shuffle::<7, 7, 7, 7, 7, 7, 7, 7>(v, v);
-            v128_store(dst_ptr as *mut v128, v);
+            let bcast = u16x8_shuffle::<7, 7, 7, 7, 7, 7, 7, 7>(v, v);
+            let out = u16x8_add(v, *carry);
+            *carry = u16x8_add(*carry, bcast);
+            v128_store(dst_ptr as *mut v128, out);
         }
     }
 
@@ -810,6 +1044,114 @@ pub(crate) mod decode {
             v128_store(dst.add(4) as *mut v128, f1);
             v128_store(dst.add(8) as *mut v128, f2);
             v128_store(dst.add(12) as *mut v128, f3);
+        }
+    }
+
+    /// Interleave 2 MSB-first byte planes (`[p0, p1]`) into 16 little-endian `u16` samples.
+    ///
+    /// # Safety
+    /// each plane pointer must be valid for `P3_U16_STRIDE1_LANES` bytes of reads and `dst`
+    /// for `P3_U16_STRIDE1_LANES` `u16` writes.
+    #[inline(always)]
+    pub(crate) unsafe fn p3_unshuffle_u16_stride1_chunk(planes: [*const u8; 2], dst: *mut u16) {
+        // SAFETY: caller guarantees 16 readable bytes per plane and 32 writable bytes at `dst`.
+        unsafe {
+            let [p0, p1] = planes;
+            let a = v128_load(p1 as *const v128);
+            let b = v128_load(p0 as *const v128);
+            let lo = i8x16_shuffle::<0, 16, 1, 17, 2, 18, 3, 19, 4, 20, 5, 21, 6, 22, 7, 23>(a, b);
+            let hi =
+                i8x16_shuffle::<8, 24, 9, 25, 10, 26, 11, 27, 12, 28, 13, 29, 14, 30, 15, 31>(a, b);
+            let d = dst as *mut u8;
+            v128_store(d as *mut v128, lo);
+            v128_store(d.add(16) as *mut v128, hi);
+        }
+    }
+
+    /// Interleave 8 MSB-first byte planes (`[p0..p7]`) into 16 little-endian `f64` samples.
+    ///
+    /// # Safety
+    /// each plane pointer must be valid for `P3_F64_STRIDE1_LANES` bytes of reads and `dst`
+    /// for `P3_F64_STRIDE1_LANES` `f64` writes.
+    #[inline(always)]
+    pub(crate) unsafe fn p3_unshuffle_f64_stride1_chunk(planes: [*const u8; 8], dst: *mut f64) {
+        // SAFETY: caller guarantees 16 readable bytes per plane and 128 writable bytes at `dst`.
+        unsafe {
+            let [p0, p1, p2, p3, p4, p5, p6, p7] = planes;
+            let b0 = v128_load(p7 as *const v128);
+            let b1 = v128_load(p6 as *const v128);
+            let b2 = v128_load(p5 as *const v128);
+            let b3 = v128_load(p4 as *const v128);
+            let b4 = v128_load(p3 as *const v128);
+            let b5 = v128_load(p2 as *const v128);
+            let b6 = v128_load(p1 as *const v128);
+            let b7 = v128_load(p0 as *const v128);
+
+            let s01_lo =
+                i8x16_shuffle::<0, 16, 1, 17, 2, 18, 3, 19, 4, 20, 5, 21, 6, 22, 7, 23>(b0, b1);
+            let s01_hi =
+                i8x16_shuffle::<8, 24, 9, 25, 10, 26, 11, 27, 12, 28, 13, 29, 14, 30, 15, 31>(
+                    b0, b1,
+                );
+            let s23_lo =
+                i8x16_shuffle::<0, 16, 1, 17, 2, 18, 3, 19, 4, 20, 5, 21, 6, 22, 7, 23>(b2, b3);
+            let s23_hi =
+                i8x16_shuffle::<8, 24, 9, 25, 10, 26, 11, 27, 12, 28, 13, 29, 14, 30, 15, 31>(
+                    b2, b3,
+                );
+            let s45_lo =
+                i8x16_shuffle::<0, 16, 1, 17, 2, 18, 3, 19, 4, 20, 5, 21, 6, 22, 7, 23>(b4, b5);
+            let s45_hi =
+                i8x16_shuffle::<8, 24, 9, 25, 10, 26, 11, 27, 12, 28, 13, 29, 14, 30, 15, 31>(
+                    b4, b5,
+                );
+            let s67_lo =
+                i8x16_shuffle::<0, 16, 1, 17, 2, 18, 3, 19, 4, 20, 5, 21, 6, 22, 7, 23>(b6, b7);
+            let s67_hi =
+                i8x16_shuffle::<8, 24, 9, 25, 10, 26, 11, 27, 12, 28, 13, 29, 14, 30, 15, 31>(
+                    b6, b7,
+                );
+
+            let q0_0 = i16x8_shuffle::<0, 8, 1, 9, 2, 10, 3, 11>(s01_lo, s23_lo);
+            let q0_1 = i16x8_shuffle::<4, 12, 5, 13, 6, 14, 7, 15>(s01_lo, s23_lo);
+            let q0_2 = i16x8_shuffle::<0, 8, 1, 9, 2, 10, 3, 11>(s01_hi, s23_hi);
+            let q0_3 = i16x8_shuffle::<4, 12, 5, 13, 6, 14, 7, 15>(s01_hi, s23_hi);
+
+            let q1_0 = i16x8_shuffle::<0, 8, 1, 9, 2, 10, 3, 11>(s45_lo, s67_lo);
+            let q1_1 = i16x8_shuffle::<4, 12, 5, 13, 6, 14, 7, 15>(s45_lo, s67_lo);
+            let q1_2 = i16x8_shuffle::<0, 8, 1, 9, 2, 10, 3, 11>(s45_hi, s67_hi);
+            let q1_3 = i16x8_shuffle::<4, 12, 5, 13, 6, 14, 7, 15>(s45_hi, s67_hi);
+
+            let d = dst as *mut u8;
+            v128_store(d as *mut v128, i32x4_shuffle::<0, 4, 1, 5>(q0_0, q1_0));
+            v128_store(
+                d.add(16) as *mut v128,
+                i32x4_shuffle::<2, 6, 3, 7>(q0_0, q1_0),
+            );
+            v128_store(
+                d.add(32) as *mut v128,
+                i32x4_shuffle::<0, 4, 1, 5>(q0_1, q1_1),
+            );
+            v128_store(
+                d.add(48) as *mut v128,
+                i32x4_shuffle::<2, 6, 3, 7>(q0_1, q1_1),
+            );
+            v128_store(
+                d.add(64) as *mut v128,
+                i32x4_shuffle::<0, 4, 1, 5>(q0_2, q1_2),
+            );
+            v128_store(
+                d.add(80) as *mut v128,
+                i32x4_shuffle::<2, 6, 3, 7>(q0_2, q1_2),
+            );
+            v128_store(
+                d.add(96) as *mut v128,
+                i32x4_shuffle::<0, 4, 1, 5>(q0_3, q1_3),
+            );
+            v128_store(
+                d.add(112) as *mut v128,
+                i32x4_shuffle::<2, 6, 3, 7>(q0_3, q1_3),
+            );
         }
     }
 }
