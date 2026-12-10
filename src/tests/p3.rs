@@ -398,6 +398,18 @@ fn scratch_len_rejects_zero_spp_and_unsupported_sample_width() {
 }
 
 #[test]
+fn zero_area_layouts_need_no_scratch_and_scratch_len_agrees() {
+    for l in [TileLayout::new(5, 0, 1), TileLayout::new(0, 5, 3), TileLayout::new(0, 0, 2)] {
+        assert_eq!(scratch_len(l, 4), Some(0));
+        let mut empty: [u8; 0] = [];
+        let mut dst: [f32; 0] = [];
+        decode_f32_with_scratch(&[], l, &mut dst, &mut empty).unwrap();
+        encode_f32_with_scratch(&[], l, &mut [], &mut empty).unwrap();
+        encode_in_place_with_scratch(&mut [], l, 4, &mut empty).unwrap();
+    }
+}
+
+#[test]
 fn with_scratch_variants_match_allocating_variants_and_leave_scratch_tail_untouched() {
     const SENTINEL: u8 = 0xA5;
     for spp in [1usize, 3, 4] {

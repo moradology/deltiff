@@ -47,7 +47,9 @@ use crate::{Error, Result, TileLayout, f16_to_f32, f32_to_f16_bits, layout::Dims
 
 /// Number of scratch bytes the copying decoders and the encoders need for `layout` with
 /// `bytes_per_sample`-wide samples: one scanline, `width * samples_per_pixel *
-/// bytes_per_sample`. Returns `None` if that size overflows `usize`, if
+/// bytes_per_sample`. Zero-area layouts (`width == 0 || height == 0`) need no scratch at all
+/// (the `*_with_scratch` functions return before touching it), so this returns `Some(0)`
+/// for them. Returns `None` if that size overflows `usize`, if
 /// `samples_per_pixel == 0`, or if `bytes_per_sample` is not one of `2`, `4` or `8` (the
 /// widths Predictor 3 supports). These are exactly the layouts the codecs reject.
 ///
@@ -57,6 +59,7 @@ use crate::{Error, Result, TileLayout, f16_to_f32, f32_to_f16_bits, layout::Dims
 ///
 /// assert_eq!(predictor3::scratch_len(TileLayout::new(256, 256, 3), 4), Some(256 * 3 * 4));
 /// assert_eq!(predictor3::scratch_len(TileLayout::new(usize::MAX, 1, 2), 4), None);
+/// assert_eq!(predictor3::scratch_len(TileLayout::new(8, 0, 1), 4), Some(0));
 /// assert_eq!(predictor3::scratch_len(TileLayout::new(8, 8, 0), 4), None);
 /// assert_eq!(predictor3::scratch_len(TileLayout::new(8, 8, 1), 3), None);
 /// ```
@@ -65,10 +68,14 @@ pub fn scratch_len(layout: TileLayout, bytes_per_sample: usize) -> Option<usize>
     if layout.samples_per_pixel == 0 || !matches!(bytes_per_sample, 2 | 4 | 8) {
         return None;
     }
-    layout
+    let row = layout
         .width
         .checked_mul(layout.samples_per_pixel)?
-        .checked_mul(bytes_per_sample)
+        .checked_mul(bytes_per_sample)?;
+    if layout.width == 0 || layout.height == 0 {
+        return Some(0);
+    }
+    Some(row)
 }
 
 /// Fallibly allocate `len` zeroed scratch bytes.
