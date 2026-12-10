@@ -390,7 +390,11 @@ fn scratch_len_rejects_zero_spp_and_unsupported_sample_width() {
     assert_eq!(scratch_len(TileLayout::new(4, 4, 0), 4), None);
     assert_eq!(scratch_len(TileLayout::new(0, 0, 0), 4), None);
     for bps in [0usize, 1, 3, 5, 6, 7, 9, 16] {
-        assert_eq!(scratch_len(TileLayout::new(4, 4, 1), bps), None, "bps {bps}");
+        assert_eq!(
+            scratch_len(TileLayout::new(4, 4, 1), bps),
+            None,
+            "bps {bps}"
+        );
     }
     for bps in [2usize, 4, 8] {
         assert_eq!(scratch_len(TileLayout::new(4, 4, 1), bps), Some(4 * bps));
@@ -399,7 +403,11 @@ fn scratch_len_rejects_zero_spp_and_unsupported_sample_width() {
 
 #[test]
 fn zero_area_layouts_need_no_scratch_and_scratch_len_agrees() {
-    for l in [TileLayout::new(5, 0, 1), TileLayout::new(0, 5, 3), TileLayout::new(0, 0, 2)] {
+    for l in [
+        TileLayout::new(5, 0, 1),
+        TileLayout::new(0, 5, 3),
+        TileLayout::new(0, 0, 2),
+    ] {
         assert_eq!(scratch_len(l, 4), Some(0));
         let mut empty: [u8; 0] = [];
         let mut dst: [f32; 0] = [];
@@ -413,11 +421,23 @@ fn zero_area_layouts_need_no_scratch_and_scratch_len_agrees() {
 fn undersized_scratch_is_rejected_for_every_copying_entry_point() {
     let l = TileLayout::new(4, 2, 1);
     let mut small = [0u8; 15];
-    let err = Err(Error::SizeMismatch { expected: 16, got: 15 });
+    let err = Err(Error::SizeMismatch {
+        expected: 16,
+        got: 15,
+    });
     let mut f = [0f32; 8];
-    assert_eq!(decode_f32_with_scratch(&[0; 32], l, &mut f, &mut small), err);
-    assert_eq!(encode_f32_with_scratch(&f, l, &mut [0; 32], &mut small), err);
-    assert_eq!(encode_in_place_with_scratch(&mut [0; 32], l, 4, &mut small), err);
+    assert_eq!(
+        decode_f32_with_scratch(&[0; 32], l, &mut f, &mut small),
+        err
+    );
+    assert_eq!(
+        encode_f32_with_scratch(&f, l, &mut [0; 32], &mut small),
+        err
+    );
+    assert_eq!(
+        encode_in_place_with_scratch(&mut [0; 32], l, 4, &mut small),
+        err
+    );
 }
 
 #[test]

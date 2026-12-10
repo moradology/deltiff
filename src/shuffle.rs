@@ -8,7 +8,7 @@
 //! slices. Vector paths: wasm `simd128` for unshuffle, AVX2 / NEON for [`shuffle_planes_4`];
 //! the remaining paths are portable scalar loops that LLVM auto-vectorizes.
 
-use crate::rows::{shuffle4_msb_first, simd_available};
+use crate::rows::{SimdToken, shuffle4_msb_first};
 
 /// Interleave two byte planes (`p0`, `p1`) of length `count` into `dst[..count * 2]`.
 ///
@@ -306,7 +306,7 @@ pub fn shuffle_planes_2(src: &[u8], p0: &mut [u8], p1: &mut [u8]) {
 /// Processes `min(src.len() / 4, p*.len())` elements. Uses AVX2 / NEON when available.
 #[inline]
 pub fn shuffle_planes_4(src: &[u8], p0: &mut [u8], p1: &mut [u8], p2: &mut [u8], p3: &mut [u8]) {
-    shuffle4_msb_first(src, [p3, p2, p1, p0], simd_available());
+    shuffle4_msb_first(src, [p3, p2, p1, p0], SimdToken::detect());
 }
 
 /// Split eight-byte elements of `src` into eight byte planes (`planes[k]` = byte `k`).

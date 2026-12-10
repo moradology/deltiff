@@ -44,15 +44,15 @@ fn prefix_sum_scalar_roundtrips_horizontal_diff_across_strides_and_wrapping() {
 
 #[test]
 fn prefix_sum_stride1_simd_matches_scalar_exhaustive_tails_and_wrapping() {
-    if !simd_available() {
+    let Some(tok) = SimdToken::detect() else {
         return;
-    }
+    };
     for len in (0..=67).chain([127, 128, 129, 255, 256, 257]) {
         for p in 0..4u8 {
             let input = pattern(len, p);
             let (mut expected, mut got) = (input.clone(), input);
             prefix_sum_scalar(&mut expected, 1);
-            prefix_sum_stride1(&mut got, true);
+            prefix_sum_stride1(&mut got, Some(tok));
             assert_eq!(got, expected, "stride1 len={len} pattern={p}");
         }
     }
@@ -60,16 +60,16 @@ fn prefix_sum_stride1_simd_matches_scalar_exhaustive_tails_and_wrapping() {
 
 #[test]
 fn prefix_sum_stride3_simd_matches_scalar_exhaustive_tails_and_wrapping() {
-    if !simd_available() {
+    let Some(tok) = SimdToken::detect() else {
         return;
-    }
+    };
     for pixels in (0..=35).chain([47, 48, 49, 95, 96, 97, 100]) {
         let len = pixels * 3;
         for p in 0..4u8 {
             let input = pattern(len, p);
             let (mut expected, mut got) = (input.clone(), input);
             prefix_sum_scalar(&mut expected, 3);
-            prefix_sum_stride3(&mut got, true);
+            prefix_sum_stride3(&mut got, Some(tok));
             assert_eq!(got, expected, "stride3 pixels={pixels} pattern={p}");
         }
     }
@@ -77,17 +77,17 @@ fn prefix_sum_stride3_simd_matches_scalar_exhaustive_tails_and_wrapping() {
 
 #[test]
 fn decode_row_p2_simd_matches_scalar_for_every_width_stride_and_byte_order() {
-    if !simd_available() {
+    let Some(tok) = SimdToken::detect() else {
         return;
-    }
+    };
     for bps in [1usize, 2, 4, 8] {
         for spp in [1usize, 2, 3, 4, 5] {
             for bo in [ByteOrder::Little, ByteOrder::Big] {
                 for w in 0..=40usize {
                     let input = bytes(w * spp * bps, (w * 31 + spp * 7 + bps) as u64);
                     let (mut simd, mut scalar) = (input.clone(), input);
-                    decode_row_p2(&mut simd, spp, bps, bo, true);
-                    decode_row_p2(&mut scalar, spp, bps, bo, false);
+                    decode_row_p2(&mut simd, spp, bps, bo, Some(tok));
+                    decode_row_p2(&mut scalar, spp, bps, bo, None);
                     assert_eq!(simd, scalar, "decode bps={bps} spp={spp} {bo:?} w={w}");
                 }
             }
@@ -97,21 +97,29 @@ fn decode_row_p2_simd_matches_scalar_for_every_width_stride_and_byte_order() {
 
 #[test]
 fn encode_row_p2_simd_matches_scalar_for_every_width_stride_and_byte_order() {
-    if !simd_available() {
+    let Some(tok) = SimdToken::detect() else {
         return;
-    }
+    };
     for bps in [1usize, 2, 4, 8] {
         for spp in [1usize, 2, 3, 4, 5] {
             for bo in [ByteOrder::Little, ByteOrder::Big] {
                 for w in (0..=40usize).chain([63, 64, 65, 100]) {
                     let input = bytes(w * spp * bps, (w * 13 + spp * 5 + bps) as u64);
                     let (mut simd, mut scalar) = (input.clone(), input);
-                    encode_row_p2(&mut simd, spp, bps, bo, true);
-                    encode_row_p2(&mut scalar, spp, bps, bo, false);
+                    encode_row_p2(&mut simd, spp, bps, bo, Some(tok));
+                    encode_row_p2(&mut scalar, spp, bps, bo, None);
                     assert_eq!(simd, scalar, "encode bps={bps} spp={spp} {bo:?} w={w}");
                 }
             }
         }
+    }
+}
+
+#[test]
+fn simd_token_is_zero_sized_and_tracks_detection() {
+    assert_eq!(core::mem::size_of::<SimdToken>(), 0);
+    if cfg!(tiff_predictor_force_scalar) {
+        assert!(SimdToken::detect().is_none());
     }
 }
 
@@ -121,7 +129,10 @@ fn diff_bytes_from_matches_scalar_across_strides_and_lengths() {
         for &len in LENS {
             let src = bytes(len, len as u64 + 11);
             let mut got = vec![0u8; len];
-            diff_bytes_from(&src, &mut got, stride);
+            let mut got_scalar = vec![0u8; len];
+            diff_bytes_from(&src, &mut got_scalar, stride, None);
+            diff_bytes_from(&src, &mut got, stride, SimdToken::detect());
+            assert_eq!(got, got_scalar, "simd vs scalar len={len} stride={stride}");
             let expected: Vec<u8> = (0..len)
                 .map(|i| {
                     if i < stride {
@@ -138,14 +149,14 @@ fn diff_bytes_from_matches_scalar_across_strides_and_lengths() {
 
 #[test]
 fn shuffle4_msb_first_simd_matches_scalar() {
-    if !simd_available() {
+    let Some(tok) = SimdToken::detect() else {
         return;
-    }
+    };
     for n in (0..=70usize).chain([127, 128, 129, 1000]) {
         let src = bytes(n * 4, n as u64);
         let mut planes_simd = vec![vec![0u8; n]; 4];
         let mut planes_scalar = vec![vec![0u8; n]; 4];
-        for (planes, simd) in [(&mut planes_simd, true), (&mut planes_scalar, false)] {
+        for (planes, simd) in [(&mut planes_simd, Some(tok)), (&mut planes_scalar, None)] {
             let mut it = planes.iter_mut().map(|v| v.as_mut_slice());
             let out: [&mut [u8]; 4] = std::array::from_fn(|_| it.next().unwrap());
             shuffle4_msb_first(&src, out, simd);
@@ -160,9 +171,9 @@ fn shuffle4_msb_first_simd_matches_scalar() {
 
 #[test]
 fn unshuffle_f32_simd_matches_scalar_across_widths() {
-    if !simd_available() {
+    let Some(tok) = SimdToken::detect() else {
         return;
-    }
+    };
     for w in (0..=70usize).chain([127, 128, 129, 300]) {
         // Single band.
         let src = bytes(w * 4, w as u64 + 3);
@@ -172,8 +183,8 @@ fn unshuffle_f32_simd_matches_scalar_across_widths() {
         let pl = planes(&src, w);
         let refs: [&[u8]; 4] = std::array::from_fn(|k| pl[k].as_slice());
         let (mut a, mut b) = (vec![0f32; w], vec![0f32; w]);
-        unshuffle_row_f32_stride1(refs, &mut a, true);
-        unshuffle_row_f32_stride1(refs, &mut b, false);
+        unshuffle_row_f32_stride1(refs, &mut a, Some(tok));
+        unshuffle_row_f32_stride1(refs, &mut b, None);
         let (a, b): (Vec<u32>, Vec<u32>) = (
             a.iter().map(|v| v.to_bits()).collect(),
             b.iter().map(|v| v.to_bits()).collect(),
@@ -186,7 +197,7 @@ fn unshuffle_f32_simd_matches_scalar_across_widths() {
         let refs: [&[u8]; 4] = std::array::from_fn(|k| pl[k].as_slice());
         let mut simd = [vec![0f32; w], vec![0f32; w], vec![0f32; w]];
         let mut scalar = [vec![0f32; w], vec![0f32; w], vec![0f32; w]];
-        for (out, flag) in [(&mut simd, true), (&mut scalar, false)] {
+        for (out, flag) in [(&mut simd, Some(tok)), (&mut scalar, None)] {
             let [o0, o1, o2] = out;
             unshuffle_row_f32_stride3(refs, [o0, o1, o2], flag);
         }
@@ -203,20 +214,20 @@ fn unshuffle_f32_simd_matches_scalar_across_widths() {
 /// AVX2 and wasm `simd128`).
 #[test]
 fn row_kernels_on_misaligned_subslices_match_scalar() {
-    if !simd_available() {
+    let Some(tok) = SimdToken::detect() else {
         return;
-    }
+    };
     for off in 0..32usize {
         for len in [15usize, 16, 17, 31, 32, 33, 47, 48, 49, 63, 64, 65, 96, 129] {
             let backing = bytes(off + len * 24 + 8, (off * 1000 + len) as u64);
 
             let (mut a, mut b) = (backing.clone(), backing.clone());
-            prefix_sum_stride1(&mut a[off..off + len], true);
+            prefix_sum_stride1(&mut a[off..off + len], Some(tok));
             prefix_sum_scalar(&mut b[off..off + len], 1);
             assert_eq!(a, b, "prefix1 off={off} len={len}");
 
             let (mut a, mut b) = (backing.clone(), backing.clone());
-            prefix_sum_stride3(&mut a[off..off + len * 3], true);
+            prefix_sum_stride3(&mut a[off..off + len * 3], Some(tok));
             prefix_sum_scalar(&mut b[off..off + len * 3], 3);
             assert_eq!(a, b, "prefix3 off={off} len={len}");
 
@@ -225,12 +236,12 @@ fn row_kernels_on_misaligned_subslices_match_scalar() {
                     let r = off..off + len * bps * spp;
                     for bo in [ByteOrder::Little, ByteOrder::Big] {
                         let (mut a, mut b) = (backing.clone(), backing.clone());
-                        decode_row_p2(&mut a[r.clone()], spp, bps, bo, true);
-                        decode_row_p2(&mut b[r.clone()], spp, bps, bo, false);
+                        decode_row_p2(&mut a[r.clone()], spp, bps, bo, Some(tok));
+                        decode_row_p2(&mut b[r.clone()], spp, bps, bo, None);
                         assert_eq!(a, b, "p2 decode bps={bps} spp={spp} off={off} len={len}");
                         let (mut a, mut b) = (backing.clone(), backing.clone());
-                        encode_row_p2(&mut a[r.clone()], spp, bps, bo, true);
-                        encode_row_p2(&mut b[r.clone()], spp, bps, bo, false);
+                        encode_row_p2(&mut a[r.clone()], spp, bps, bo, Some(tok));
+                        encode_row_p2(&mut b[r.clone()], spp, bps, bo, None);
                         assert_eq!(a, b, "p2 encode bps={bps} spp={spp} off={off} len={len}");
                     }
                 }
@@ -239,7 +250,7 @@ fn row_kernels_on_misaligned_subslices_match_scalar() {
             let src = &backing[off..off + len * 4];
             let mut simd = vec![vec![0u8; len]; 4];
             let mut scalar = vec![vec![0u8; len]; 4];
-            for (planes, flag) in [(&mut simd, true), (&mut scalar, false)] {
+            for (planes, flag) in [(&mut simd, Some(tok)), (&mut scalar, None)] {
                 let mut it = planes.iter_mut().map(|v| v.as_mut_slice());
                 let out: [&mut [u8]; 4] = std::array::from_fn(|_| it.next().unwrap());
                 shuffle4_msb_first(src, out, flag);
@@ -249,8 +260,8 @@ fn row_kernels_on_misaligned_subslices_match_scalar() {
             let planes: [&[u8]; 4] =
                 std::array::from_fn(|k| &backing[off + k * len..off + (k + 1) * len]);
             let (mut a, mut b) = (vec![0f32; len], vec![0f32; len]);
-            unshuffle_row_f32_stride1(planes, &mut a, true);
-            unshuffle_row_f32_stride1(planes, &mut b, false);
+            unshuffle_row_f32_stride1(planes, &mut a, Some(tok));
+            unshuffle_row_f32_stride1(planes, &mut b, None);
             let bits = |v: &[f32]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
             assert_eq!(bits(&a), bits(&b), "unshuffle1 off={off} len={len}");
 
@@ -259,7 +270,7 @@ fn row_kernels_on_misaligned_subslices_match_scalar() {
                 std::array::from_fn(|k| &backing[off + k * w * 3..off + (k + 1) * w * 3]);
             let mut s = [vec![0f32; w], vec![0f32; w], vec![0f32; w]];
             let mut c = [vec![0f32; w], vec![0f32; w], vec![0f32; w]];
-            for (out, flag) in [(&mut s, true), (&mut c, false)] {
+            for (out, flag) in [(&mut s, Some(tok)), (&mut c, None)] {
                 let [o0, o1, o2] = out;
                 unshuffle_row_f32_stride3(planes3, [o0, o1, o2], flag);
             }
@@ -273,7 +284,7 @@ fn row_kernels_on_misaligned_subslices_match_scalar() {
 
             let src = &backing[off..off + len];
             let (mut a, mut b) = (vec![0u8; len], vec![0u8; len]);
-            diff_bytes_from(src, &mut a, 3);
+            diff_bytes_from(src, &mut a, 3, Some(tok));
             for i in 0..len {
                 b[i] = if i < 3 {
                     src[i]

@@ -287,14 +287,14 @@ pub(crate) fn prefix_sum_scalar(row: &mut [u8], stride: usize) {
     }
 }
 
-pub(crate) fn diff_bytes_from(src: &[u8], dst: &mut [u8], stride: usize) {
+pub(crate) fn diff_bytes_from(src: &[u8], dst: &mut [u8], stride: usize, simd: Option<SimdToken>) {
     let len = src.len();
     debug_assert_eq!(len, dst.len());
     let head = stride.min(len);
     dst[..head].copy_from_slice(&src[..head]);
     let mut i = head;
     #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
-    if simd_available() {
+    if simd.is_some() {
         use core::arch::aarch64::*;
         while i + 16 <= len {
             // SAFETY: NEON is mandatory on `aarch64`; `i >= stride` and `i + 16 <= len == dst.len()`
@@ -309,8 +309,8 @@ pub(crate) fn diff_bytes_from(src: &[u8], dst: &mut [u8], stride: usize) {
         }
     }
     #[cfg(target_arch = "x86_64")]
-    if simd_available() {
-        // SAFETY: `simd_available()` verified AVX2; `*i >= stride` and `src.len() == dst.len()`.
+    if simd.is_some() {
+        // SAFETY: the `SimdToken` proves AVX2; `*i >= stride` and `src.len() == dst.len()`.
         unsafe { diff_bytes_from_avx2_tail(src, dst, stride, &mut i) };
     }
     while i < len {
@@ -349,6 +349,23 @@ unsafe fn diff_bytes_from_avx2_tail(src: &[u8], dst: &mut [u8], stride: usize, i
 // Runtime SIMD availability
 // ============================================================================
 
+/// Zero-sized proof that this target's vector kernels may be called.
+///
+/// The only way to obtain one is [`SimdToken::detect`], which succeeds exactly when the
+/// required instruction set is present (AVX2 on `x86_64`, NEON on `aarch64`, `simd128` on
+/// `wasm32`) and the scalar-only override is not set. Every `unsafe` kernel call that needs
+/// that feature is gated on holding a token, so the check cannot be forgotten or faked.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct SimdToken(());
+
+impl SimdToken {
+    /// Detect vector support; `None` means only scalar paths may run.
+    #[inline]
+    pub(crate) fn detect() -> Option<Self> {
+        simd_detected().then_some(Self(()))
+    }
+}
+
 /// Whether the vector kernels for this target may be called.
 ///
 /// `x86_64` requires AVX2: detected at runtime with the `std` feature, otherwise only when
@@ -359,7 +376,7 @@ unsafe fn diff_bytes_from_avx2_tail(src: &[u8], dst: &mut [u8], stride: usize, i
 /// every target (used for scalar-control CI runs and Miri).
 #[cfg(all(target_arch = "x86_64", not(tiff_predictor_force_scalar)))]
 #[inline]
-pub(crate) fn simd_available() -> bool {
+fn simd_detected() -> bool {
     #[cfg(feature = "std")]
     {
         std::is_x86_feature_detected!("avx2")
@@ -378,7 +395,7 @@ pub(crate) fn simd_available() -> bool {
     not(tiff_predictor_force_scalar)
 ))]
 #[inline]
-pub(crate) fn simd_available() -> bool {
+fn simd_detected() -> bool {
     true
 }
 
@@ -391,7 +408,7 @@ pub(crate) fn simd_available() -> bool {
     ))
 ))]
 #[inline]
-pub(crate) fn simd_available() -> bool {
+fn simd_detected() -> bool {
     false
 }
 
@@ -542,14 +559,14 @@ unsafe fn prefix_sum_u32_le_simd(row: &mut [u8]) {
 }
 
 #[inline]
-pub(crate) fn prefix_sum_stride1(row: &mut [u8], simd: bool) {
+pub(crate) fn prefix_sum_stride1(row: &mut [u8], simd: Option<SimdToken>) {
     #[cfg(any(
         all(target_arch = "aarch64", target_feature = "neon"),
         target_arch = "x86_64",
         all(target_arch = "wasm32", target_feature = "simd128")
     ))]
-    if simd {
-        // SAFETY: `simd` is only true when AVX2 (x86_64) / NEON / simd128 is available; the
+    if let Some(_simd) = simd {
+        // SAFETY: a `SimdToken` exists only when AVX2 (x86_64) / NEON / simd128 is available; the
         // kernel bounds all accesses to `row.len()`.
         unsafe { prefix_sum_stride1_simd(row) };
         return;
@@ -559,13 +576,13 @@ pub(crate) fn prefix_sum_stride1(row: &mut [u8], simd: bool) {
 }
 
 #[inline]
-pub(crate) fn prefix_sum_stride3(row: &mut [u8], simd: bool) {
+pub(crate) fn prefix_sum_stride3(row: &mut [u8], simd: Option<SimdToken>) {
     #[cfg(any(
         all(target_arch = "aarch64", target_feature = "neon"),
         target_arch = "x86_64",
         all(target_arch = "wasm32", target_feature = "simd128")
     ))]
-    if simd {
+    if let Some(_simd) = simd {
         // SAFETY: see `prefix_sum_stride1`.
         unsafe { prefix_sum_stride3_simd(row) };
         return;
@@ -575,7 +592,13 @@ pub(crate) fn prefix_sum_stride3(row: &mut [u8], simd: bool) {
 }
 
 /// Inverse Predictor 2 over one scanline of `bps`-byte samples with `spp` interleaved samples.
-pub(crate) fn decode_row_p2(row: &mut [u8], spp: usize, bps: usize, bo: ByteOrder, simd: bool) {
+pub(crate) fn decode_row_p2(
+    row: &mut [u8],
+    spp: usize,
+    bps: usize,
+    bo: ByteOrder,
+    simd: Option<SimdToken>,
+) {
     #[cfg_attr(
         not(any(
             all(target_arch = "aarch64", target_feature = "neon"),
@@ -584,7 +607,7 @@ pub(crate) fn decode_row_p2(row: &mut [u8], spp: usize, bps: usize, bo: ByteOrde
         )),
         allow(unused_variables)
     )]
-    let wide_simd = simd && spp == 1 && bo == ByteOrder::Little;
+    let wide_simd = simd.filter(|_| spp == 1 && bo == ByteOrder::Little);
     match bps {
         1 => match spp {
             1 => prefix_sum_stride1(row, simd),
@@ -597,8 +620,8 @@ pub(crate) fn decode_row_p2(row: &mut [u8], spp: usize, bps: usize, bo: ByteOrde
                 target_arch = "x86_64",
                 all(target_arch = "wasm32", target_feature = "simd128")
             ))]
-            if wide_simd {
-                // SAFETY: SIMD availability verified by `simd`.
+            if wide_simd.is_some() {
+                // SAFETY: the `SimdToken` proves SIMD availability.
                 unsafe { prefix_sum_u16_le_simd(row) };
                 return;
             }
@@ -610,8 +633,8 @@ pub(crate) fn decode_row_p2(row: &mut [u8], spp: usize, bps: usize, bo: ByteOrde
                 target_arch = "x86_64",
                 all(target_arch = "wasm32", target_feature = "simd128")
             ))]
-            if wide_simd {
-                // SAFETY: SIMD availability verified by `simd`.
+            if wide_simd.is_some() {
+                // SAFETY: the `SimdToken` proves SIMD availability.
                 unsafe { prefix_sum_u32_le_simd(row) };
                 return;
             }
@@ -627,14 +650,14 @@ pub(crate) fn decode_row_p2(row: &mut [u8], spp: usize, bps: usize, bo: ByteOrde
 // ============================================================================
 
 #[inline(always)]
-fn diff_stride1_dispatch<T: Word<B>, const B: usize>(row: &mut [u8], simd: bool) {
+fn diff_stride1_dispatch<T: Word<B>, const B: usize>(row: &mut [u8], simd: Option<SimdToken>) {
     const { assert!(B == 1 || B == 2 || B == 4 || B == 8) };
     #[cfg(any(
         all(target_arch = "aarch64", target_feature = "neon"),
         target_arch = "x86_64"
     ))]
-    if simd {
-        // SAFETY: `simd` is true only when AVX2 (x86_64) / NEON (aarch64) is available.
+    if let Some(_simd) = simd {
+        // SAFETY: `simd` is held only when AVX2 (x86_64) / NEON (aarch64) is available.
         unsafe { diff_stride1_simd::<B>(row) };
         return;
     }
@@ -643,29 +666,35 @@ fn diff_stride1_dispatch<T: Word<B>, const B: usize>(row: &mut [u8], simd: bool)
 }
 
 /// Forward Predictor 2 over one scanline.
-pub(crate) fn encode_row_p2(row: &mut [u8], spp: usize, bps: usize, bo: ByteOrder, simd: bool) {
-    let le_simd = simd && bo == ByteOrder::Little;
+pub(crate) fn encode_row_p2(
+    row: &mut [u8],
+    spp: usize,
+    bps: usize,
+    bo: ByteOrder,
+    simd: Option<SimdToken>,
+) {
+    let le_simd = simd.filter(|_| bo == ByteOrder::Little);
     match (bps, spp) {
         (1, 1) => diff_stride1_dispatch::<u8, 1>(row, simd),
         (1, 3) => {
             #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
-            if simd {
+            if let Some(_simd) = simd {
                 // SAFETY: NEON is mandatory on `aarch64`.
                 unsafe { diff_u8_stride3_neon(row) };
                 return;
             }
             #[cfg(target_arch = "x86_64")]
-            if simd {
-                // SAFETY: AVX2 availability verified by `simd`.
+            if let Some(_simd) = simd {
+                // SAFETY: the `SimdToken` proves AVX2.
                 unsafe { diff_u8_stride3_avx2(row) };
                 return;
             }
             diff_words::<u8, 1>(row, 3, bo);
         }
         (1, s) => diff_words::<u8, 1>(row, s, bo),
-        (2, 1) if le_simd => diff_stride1_dispatch::<u16, 2>(row, true),
-        (4, 1) if le_simd => diff_stride1_dispatch::<u32, 4>(row, true),
-        (8, 1) if le_simd => diff_stride1_dispatch::<u64, 8>(row, true),
+        (2, 1) if le_simd.is_some() => diff_stride1_dispatch::<u16, 2>(row, le_simd),
+        (4, 1) if le_simd.is_some() => diff_stride1_dispatch::<u32, 4>(row, le_simd),
+        (8, 1) if le_simd.is_some() => diff_stride1_dispatch::<u64, 8>(row, le_simd),
         (2, s) => diff_words::<u16, 2>(row, s, bo),
         (4, s) => diff_words::<u32, 4>(row, s, bo),
         (8, s) => diff_words::<u64, 8>(row, s, bo),
@@ -714,7 +743,11 @@ unsafe fn unshuffle_f32_stride1_simd(planes: [&[u8]; 4], dst: &mut [f32]) -> usi
 }
 
 /// Unshuffle one scanline of single-band `f32` planes (MSB-first) into `dst` (`dst.len()` samples).
-pub(crate) fn unshuffle_row_f32_stride1(planes: [&[u8]; 4], dst: &mut [f32], simd: bool) {
+pub(crate) fn unshuffle_row_f32_stride1(
+    planes: [&[u8]; 4],
+    dst: &mut [f32],
+    simd: Option<SimdToken>,
+) {
     let n = dst.len();
     let [p0, p1, p2, p3] = planes;
     assert!(p0.len() >= n && p1.len() >= n && p2.len() >= n && p3.len() >= n);
@@ -725,8 +758,8 @@ pub(crate) fn unshuffle_row_f32_stride1(planes: [&[u8]; 4], dst: &mut [f32], sim
         target_arch = "x86_64",
         all(target_arch = "wasm32", target_feature = "simd128")
     ))]
-    if simd {
-        // SAFETY: SIMD availability verified by `simd`; plane lengths asserted above.
+    if let Some(_simd) = simd {
+        // SAFETY: the `SimdToken` proves SIMD availability; plane lengths asserted above.
         i = unsafe { unshuffle_f32_stride1_simd([p0, p1, p2, p3], dst) };
     }
     let _ = simd;
@@ -779,7 +812,11 @@ unsafe fn unshuffle_f32_stride3_simd(planes: [&[u8]; 4], dst: [&mut [f32]; 3]) -
 }
 
 /// Unshuffle one scanline of 3-band chunky `f32` planes (MSB-first) into three planar rows.
-pub(crate) fn unshuffle_row_f32_stride3(planes: [&[u8]; 4], dst: [&mut [f32]; 3], simd: bool) {
+pub(crate) fn unshuffle_row_f32_stride3(
+    planes: [&[u8]; 4],
+    dst: [&mut [f32]; 3],
+    simd: Option<SimdToken>,
+) {
     let [p0, p1, p2, p3] = planes;
     let [d0, d1, d2] = dst;
     let w = d0.len();
@@ -791,8 +828,8 @@ pub(crate) fn unshuffle_row_f32_stride3(planes: [&[u8]; 4], dst: [&mut [f32]; 3]
         all(target_arch = "aarch64", target_feature = "neon"),
         target_arch = "x86_64"
     ))]
-    if simd {
-        // SAFETY: SIMD availability verified by `simd`; lengths asserted above.
+    if let Some(_simd) = simd {
+        // SAFETY: the `SimdToken` proves SIMD availability; lengths asserted above.
         x = unsafe { unshuffle_f32_stride3_simd([p0, p1, p2, p3], [&mut *d0, &mut *d1, &mut *d2]) };
     }
     let _ = simd;
@@ -888,7 +925,7 @@ unsafe fn shuffle4_msb_first_simd(src: &[u8], out: [*mut u8; 4], n: usize) -> us
 /// byte 3, `out[3]` its byte 0 (little-endian MSB-first order, as used by Predictor 3).
 ///
 /// Processes `min(src.len() / 4, out[k].len())` elements.
-pub(crate) fn shuffle4_msb_first(src: &[u8], out: [&mut [u8]; 4], simd: bool) {
+pub(crate) fn shuffle4_msb_first(src: &[u8], out: [&mut [u8]; 4], simd: Option<SimdToken>) {
     let [o0, o1, o2, o3] = out;
     let n = (src.len() / 4)
         .min(o0.len())
@@ -901,8 +938,8 @@ pub(crate) fn shuffle4_msb_first(src: &[u8], out: [&mut [u8]; 4], simd: bool) {
         all(target_arch = "aarch64", target_feature = "neon"),
         target_arch = "x86_64"
     ))]
-    if simd {
-        // SAFETY: SIMD availability verified by `simd`; `n` bounds the source and every plane.
+    if let Some(_simd) = simd {
+        // SAFETY: the `SimdToken` proves SIMD availability; `n` bounds the source and every plane.
         i = unsafe {
             shuffle4_msb_first_simd(
                 src,
@@ -933,12 +970,15 @@ mod neon_gate_tests {
     #[cfg(all(target_arch = "aarch64", not(target_feature = "neon")))]
     #[test]
     fn no_neon_feature_means_scalar_dispatch() {
-        assert!(!super::simd_available());
+        assert!(!super::SimdToken::detect().is_some());
     }
 
     #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
     #[test]
     fn neon_feature_enables_simd_dispatch() {
-        assert_eq!(super::simd_available(), !cfg!(tiff_predictor_force_scalar));
+        assert_eq!(
+            super::SimdToken::detect().is_some(),
+            !cfg!(tiff_predictor_force_scalar)
+        );
     }
 }

@@ -36,8 +36,8 @@
 use alloc::vec::Vec;
 
 use crate::rows::{
-    diff_bytes_from, prefix_sum_scalar, prefix_sum_stride1, prefix_sum_stride3, shuffle4_msb_first,
-    simd_available, unshuffle_row_f32_stride1, unshuffle_row_f32_stride3,
+    SimdToken, diff_bytes_from, prefix_sum_scalar, prefix_sum_stride1, prefix_sum_stride3,
+    shuffle4_msb_first, unshuffle_row_f32_stride1, unshuffle_row_f32_stride3,
 };
 use crate::{Error, Result, TileLayout, f16_to_f32, f32_to_f16_bits, layout::Dims};
 
@@ -140,7 +140,7 @@ impl<'a> Rows<'a> {
     }
 }
 
-fn prefix_sum_bytes(row: &mut [u8], stride: usize, simd: bool) {
+fn prefix_sum_bytes(row: &mut [u8], stride: usize, simd: Option<SimdToken>) {
     match stride {
         1 => prefix_sum_stride1(row, simd),
         3 => prefix_sum_stride3(row, simd),
@@ -183,7 +183,7 @@ fn decode_generic<const B: usize, T: Copy>(
     dst: &mut [T],
     conv: impl Fn([u8; B]) -> T,
 ) {
-    let simd = simd_available();
+    let simd = SimdToken::detect();
     for y in 0..d.height {
         let row = rows.row(y);
         prefix_sum_bytes(row, d.spp, simd);
@@ -192,7 +192,7 @@ fn decode_generic<const B: usize, T: Copy>(
 }
 
 fn decode_f32_core(mut rows: Rows<'_>, d: &Dims, dst: &mut [f32]) {
-    let simd = simd_available();
+    let simd = SimdToken::detect();
     let (w, spr) = (d.width, d.samples_per_row);
     for y in 0..d.height {
         let row = rows.row(y);
@@ -431,7 +431,12 @@ pub fn decode_f16_in_place(buf: &mut [u8], layout: TileLayout, dst: &mut [f32]) 
 
 /// Shuffle one little-endian chunky row into MSB-first planes in `scratch`, then difference the
 /// planes back into `row`.
-fn encode_row<const B: usize>(row: &mut [u8], scratch: &mut [u8], spp: usize, simd: bool) {
+fn encode_row<const B: usize>(
+    row: &mut [u8],
+    scratch: &mut [u8],
+    spp: usize,
+    simd: Option<SimdToken>,
+) {
     let spr = row.len() / B;
     if B == 4 {
         let (a, rest) = scratch.split_at_mut(spr);
@@ -445,7 +450,7 @@ fn encode_row<const B: usize>(row: &mut [u8], scratch: &mut [u8], spp: usize, si
             }
         }
     }
-    diff_bytes_from(scratch, row, spp);
+    diff_bytes_from(scratch, row, spp, simd);
 }
 
 /// Resolve the encode scratch: validate a caller-supplied buffer or allocate one fallibly.
@@ -470,7 +475,7 @@ fn encode_in_place_impl<const B: usize>(
     if d.total_bytes == 0 {
         return Ok(());
     }
-    let simd = simd_available();
+    let simd = SimdToken::detect();
     with_scratch(&d, scratch, |scratch| {
         for row in buf[..d.total_bytes].chunks_exact_mut(d.row_bytes) {
             encode_row::<B>(row, scratch, d.spp, simd);
@@ -491,7 +496,7 @@ fn encode_typed<const B: usize, T: Copy>(
     if d.total_bytes == 0 {
         return Ok(());
     }
-    let simd = simd_available();
+    let simd = SimdToken::detect();
     with_scratch(&d, scratch, |scratch| {
         for (y, row) in dst[..d.total_bytes]
             .chunks_exact_mut(d.row_bytes)

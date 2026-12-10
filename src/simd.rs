@@ -12,7 +12,7 @@
 //! # Safety contract
 //!
 //! Every `unsafe fn` here requires the SIMD feature its module is compiled for: AVX2 on
-//! `x86_64` (callers check `rows::simd_available`), NEON on `aarch64` (cfg-gated on `target_feature = "neon"`), or
+//! `x86_64` (callers check a `rows::SimdToken`), NEON on `aarch64` (cfg-gated on `target_feature = "neon"`), or
 //! `simd128` on `wasm32` (compile-time). Functions taking pointers additionally document how
 //! many bytes must be readable/writable from each pointer in their `# Safety` section.
 

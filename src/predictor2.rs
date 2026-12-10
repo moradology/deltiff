@@ -14,7 +14,7 @@
 //!
 //! Everything else uses a scalar path with identical results.
 
-use crate::rows::{decode_row_p2, encode_row_p2, simd_available};
+use crate::rows::{SimdToken, decode_row_p2, encode_row_p2};
 use crate::{ByteOrder, Error, Result, TileLayout};
 
 fn prepare(buf_len: usize, layout: TileLayout, bytes_per_sample: usize) -> Result<Option<usize>> {
@@ -59,7 +59,7 @@ pub fn decode_in_place(
         return Ok(());
     };
     let total = row_bytes * layout.height;
-    let simd = simd_available();
+    let simd = SimdToken::detect();
     for row in buf[..total].chunks_exact_mut(row_bytes) {
         decode_row_p2(
             row,
@@ -100,7 +100,7 @@ pub fn encode_in_place(
         return Ok(());
     };
     let total = row_bytes * layout.height;
-    let simd = simd_available();
+    let simd = SimdToken::detect();
     for row in buf[..total].chunks_exact_mut(row_bytes) {
         encode_row_p2(
             row,
