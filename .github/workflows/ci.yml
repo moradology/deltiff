@@ -21,23 +21,28 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Format
         run: cargo fmt --check
-      - name: Clippy (x86_64)
-        run: cargo clippy --all-targets -- -D warnings
+      - name: Clippy (x86_64, all features)
+        run: cargo clippy --all-targets --all-features -- -D warnings
       - name: Clippy (x86_64, no_std)
         run: cargo clippy --all-targets --no-default-features -- -D warnings
       - name: Clippy (aarch64 NEON)
-        run: cargo clippy --all-targets --target aarch64-unknown-linux-gnu -- -D warnings
+        run: cargo clippy --all-targets --target aarch64-unknown-linux-gnu --all-features -- -D warnings
       - name: Clippy (wasm32 simd128)
-        run: cargo clippy --all-targets --target wasm32-unknown-unknown -- -D warnings
+        run: cargo clippy --all-targets --target wasm32-unknown-unknown --all-features -- -D warnings
         env:
           RUSTFLAGS: -C target-feature=+simd128
-      - name: Package contents
+      - name: Package contents & unpacked tarball test
         run: |
           set -euo pipefail
           cargo package --list --allow-dirty > /tmp/pkg.txt
           cat /tmp/pkg.txt
           test -s /tmp/pkg.txt
           ! grep -q '^fuzz/' /tmp/pkg.txt
+          ! grep -q '^oracle/' /tmp/pkg.txt
+          cargo package --allow-dirty --no-verify
+          rm -rf /tmp/pkg-verify && mkdir -p /tmp/pkg-verify
+          tar -xzf target/package/tiff-predictor-*.crate -C /tmp/pkg-verify
+          (cd /tmp/pkg-verify/tiff-predictor-* && cargo test --lib --all-features)
 
   # Native execution: AVX2 on x86_64 and NEON on aarch64, each with a forced-scalar control run.
   test:
@@ -52,19 +57,14 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Report SIMD features
         run: grep -m1 -oE '\b(avx2|asimd)\b' /proc/cpuinfo || true
-      - name: Test (SIMD)
-        run: cargo test
+      - name: Test (SIMD, all features)
+        run: cargo test --all-targets --all-features
       - name: Doc tests
-        run: cargo test --doc
+        run: cargo test --doc --all-features
       - name: Test (no_std build)
         run: cargo test --no-default-features
       - name: Test (scalar control)
-        run: cargo test
-        env:
-          RUSTFLAGS: --cfg tiff_predictor_force_scalar
-      - name: Test (aarch64 scalar fallback)
-        if: runner.arch == 'ARM64'
-        run: cargo test --lib
+        run: cargo test --all-targets --all-features
         env:
           RUSTFLAGS: --cfg tiff_predictor_force_scalar
 
