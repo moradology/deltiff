@@ -313,6 +313,7 @@ pub(crate) fn diff_bytes_from(src: &[u8], dst: &mut [u8], stride: usize, simd: O
         // SAFETY: the `SimdToken` proves AVX2; `*i >= stride` and `src.len() == dst.len()`.
         unsafe { diff_bytes_from_avx2_tail(src, dst, stride, &mut i) };
     }
+    let _ = simd;
     while i < len {
         dst[i] = src[i].wrapping_sub(src[i - stride]);
         i += 1;
