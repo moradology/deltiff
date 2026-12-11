@@ -57,10 +57,12 @@ pub mod predictor3;
 mod rows;
 pub mod shuffle;
 mod simd;
+pub mod stats;
 
 pub use error::{BufferRole, Error, Result};
 pub use half::{f16_to_f32, f32_to_f16_bits};
 pub use layout::{ByteOrder, FloatWidth, Layout, SampleWidth, TileDims};
+pub use stats::F32Stats;
 
 #[cfg(test)]
 mod tests;
