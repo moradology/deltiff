@@ -28,7 +28,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/libtiff
-          key: libtiff-${{ steps.pin.outputs.version }}-${{ runner.os }}-${{ runner.arch }}
+          key: libtiff-v2-${{ steps.pin.outputs.version }}-${{ runner.os }}-${{ runner.arch }}
       - name: Build libtiff ${{ steps.pin.outputs.version }}
         if: steps.cache.outputs.cache-hit != 'true'
         run: |
