@@ -34,7 +34,7 @@ use crate::{BufferRole, ByteOrder, Layout, Result, SampleWidth};
 ///
 /// # Examples
 /// ```
-/// use tiff_predictor::{predictor2, ByteOrder, Layout, SampleWidth};
+/// use deltiff::{predictor2, ByteOrder, Layout, SampleWidth};
 ///
 /// let layout = Layout::new(4, 2, 1)?;
 /// let codec = predictor2::RowCodec::new(layout, SampleWidth::One, ByteOrder::Little);
@@ -45,7 +45,7 @@ use crate::{BufferRole, ByteOrder, Layout, Result, SampleWidth};
 ///     codec.decode_row_in_place(row)?;
 /// }
 /// assert_eq!(tile, [10, 11, 12, 13, 20, 22, 24, 26]);
-/// # Ok::<(), tiff_predictor::Error>(())
+/// # Ok::<(), deltiff::Error>(())
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct RowCodec {
@@ -180,13 +180,13 @@ fn for_each_row(
 ///
 /// # Examples
 /// ```
-/// use tiff_predictor::{predictor2, ByteOrder, Layout, SampleWidth};
+/// use deltiff::{predictor2, ByteOrder, Layout, SampleWidth};
 ///
 /// let layout = Layout::row(4, 1)?;
 /// let mut row = [10u8, 5, 2, 1];
 /// predictor2::decode_row_in_place(&mut row, layout, SampleWidth::One, ByteOrder::Little)?;
 /// assert_eq!(row, [10, 15, 17, 18]);
-/// # Ok::<(), tiff_predictor::Error>(())
+/// # Ok::<(), deltiff::Error>(())
 /// ```
 #[inline]
 pub fn decode_row_in_place(
@@ -212,13 +212,13 @@ pub fn decode_row_in_place(
 ///
 /// # Examples
 /// ```
-/// use tiff_predictor::{predictor2, ByteOrder, Layout, SampleWidth};
+/// use deltiff::{predictor2, ByteOrder, Layout, SampleWidth};
 ///
 /// let layout = Layout::row(4, 1)?;
 /// let mut row = [10u8, 15, 17, 18];
 /// predictor2::encode_row_in_place(&mut row, layout, SampleWidth::One, ByteOrder::Little)?;
 /// assert_eq!(row, [10, 5, 2, 1]);
-/// # Ok::<(), tiff_predictor::Error>(())
+/// # Ok::<(), deltiff::Error>(())
 /// ```
 #[inline]
 pub fn encode_row_in_place(
@@ -241,7 +241,7 @@ pub fn encode_row_in_place(
 ///
 /// # Examples
 /// ```
-/// use tiff_predictor::{predictor2, ByteOrder, Layout, SampleWidth};
+/// use deltiff::{predictor2, ByteOrder, Layout, SampleWidth};
 ///
 /// // One row of four little-endian u16 samples, differenced: 10, +5, +5, -3.
 /// let mut buf: Vec<u8> = [10u16, 5, 5, 3u16.wrapping_neg()]
@@ -252,7 +252,7 @@ pub fn encode_row_in_place(
 /// predictor2::decode_in_place(&mut buf, layout, SampleWidth::Two, ByteOrder::Little)?;
 /// let out: Vec<u16> = buf.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
 /// assert_eq!(out, [10, 15, 20, 17]);
-/// # Ok::<(), tiff_predictor::Error>(())
+/// # Ok::<(), deltiff::Error>(())
 /// ```
 pub fn decode_in_place(
     buf: &mut [u8],
@@ -270,7 +270,7 @@ pub fn decode_in_place(
 ///
 /// # Examples
 /// ```
-/// use tiff_predictor::{predictor2, ByteOrder, Layout, SampleWidth};
+/// use deltiff::{predictor2, ByteOrder, Layout, SampleWidth};
 ///
 /// let layout = Layout::new(5, 2, 3)?; // 5x2 RGB, u8
 /// let original: Vec<u8> = (0..30u8).map(|i| i.wrapping_mul(37)).collect();
@@ -279,7 +279,7 @@ pub fn decode_in_place(
 /// assert_ne!(buf, original);
 /// predictor2::decode_in_place(&mut buf, layout, SampleWidth::One, ByteOrder::Little)?;
 /// assert_eq!(buf, original);
-/// # Ok::<(), tiff_predictor::Error>(())
+/// # Ok::<(), deltiff::Error>(())
 /// ```
 pub fn encode_in_place(
     buf: &mut [u8],

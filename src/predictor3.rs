@@ -63,7 +63,7 @@
 //!
 //! # Examples
 //! ```
-//! use tiff_predictor::{predictor3, FloatWidth, Layout};
+//! use deltiff::{predictor3, FloatWidth, Layout};
 //!
 //! let layout = Layout::planar(4, 2)?;
 //! let pixels = [1.5f32, -2.0, 0.0, 8.25, 3.0, 3.0, -0.0, 1e-3];
@@ -74,7 +74,7 @@
 //! let mut out = [0f32; 8];
 //! predictor3::decode_to_planar(&tile, layout, &mut out, &mut scratch)?;
 //! assert_eq!(out, pixels);
-//! # Ok::<(), tiff_predictor::Error>(())
+//! # Ok::<(), deltiff::Error>(())
 //! ```
 
 use crate::error::check_len;
@@ -134,7 +134,7 @@ const TOKEN: Token = Token(());
 /// stable at the crate's MSRV). This trait is sealed:
 ///
 /// ```compile_fail
-/// use tiff_predictor::{predictor3::FloatSample, FloatWidth};
+/// use deltiff::{predictor3::FloatSample, FloatWidth};
 ///
 /// #[derive(Clone, Copy)]
 /// struct Bf16(u16);
@@ -263,11 +263,11 @@ impl FloatSample for u16 {
 ///
 /// # Examples
 /// ```
-/// use tiff_predictor::{predictor3, FloatWidth, Layout};
+/// use deltiff::{predictor3, FloatWidth, Layout};
 ///
 /// let layout = Layout::new(256, 256, 3)?;
 /// assert_eq!(predictor3::scratch_len(layout, FloatWidth::F32), 256 * 3 * 4);
-/// # Ok::<(), tiff_predictor::Error>(())
+/// # Ok::<(), deltiff::Error>(())
 /// ```
 #[inline]
 #[must_use]
@@ -593,7 +593,7 @@ fn encode_row_from_planar_strided<const B: usize, T: FloatSample>(
 ///
 /// # Examples
 /// ```
-/// use tiff_predictor::{predictor3, FloatWidth, Layout};
+/// use deltiff::{predictor3, FloatWidth, Layout};
 ///
 /// let layout = Layout::planar(4, 2)?;
 /// let codec = predictor3::RowCodec::new(layout);
@@ -610,7 +610,7 @@ fn encode_row_from_planar_strided<const B: usize, T: FloatSample>(
 ///     sum += row_out.iter().sum::<f32>();
 /// }
 /// assert_eq!(sum, 0.0);
-/// # Ok::<(), tiff_predictor::Error>(())
+/// # Ok::<(), deltiff::Error>(())
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct RowCodec {
@@ -850,7 +850,7 @@ impl RowCodec {
 ///
 /// # Examples
 /// ```
-/// use tiff_predictor::{predictor3, ByteOrder, FloatWidth, Layout};
+/// use deltiff::{predictor3, ByteOrder, FloatWidth, Layout};
 ///
 /// let layout = Layout::planar(2, 2)?;
 /// let codec = predictor3::ChunkyRowCodec::new(layout, FloatWidth::F32, ByteOrder::Little);
@@ -867,7 +867,7 @@ impl RowCodec {
 ///     codec.decode_row_in_place(row, &mut scratch)?;
 /// }
 /// assert_eq!(tile, orig);
-/// # Ok::<(), tiff_predictor::Error>(())
+/// # Ok::<(), deltiff::Error>(())
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ChunkyRowCodec {
@@ -986,7 +986,7 @@ impl ChunkyRowCodec {
 ///
 /// # Examples
 /// ```
-/// use tiff_predictor::{predictor3, Layout};
+/// use deltiff::{predictor3, Layout};
 ///
 /// let layout = Layout::row(2, 1)?;
 /// let row = [0x3F, 0x01, 0x40, 0x80, 0, 0, 0, 0];
@@ -994,7 +994,7 @@ impl ChunkyRowCodec {
 /// let mut out = [0f32; 2];
 /// predictor3::decode_row_to_planar(&row, layout, &mut out, &mut scratch)?;
 /// assert_eq!(out, [1.0, 2.0]);
-/// # Ok::<(), tiff_predictor::Error>(())
+/// # Ok::<(), deltiff::Error>(())
 /// ```
 #[inline]
 pub fn decode_row_to_planar<T: FloatSample>(
@@ -1017,14 +1017,14 @@ pub fn decode_row_to_planar<T: FloatSample>(
 ///
 /// # Examples
 /// ```
-/// use tiff_predictor::{predictor3, Layout};
+/// use deltiff::{predictor3, Layout};
 ///
 /// let layout = Layout::row(2, 1)?;
 /// let mut row = [0x3F, 0x01, 0x40, 0x80, 0, 0, 0, 0];
 /// let mut out = [0f32; 2];
 /// predictor3::decode_row_to_planar_in_place(&mut row, layout, &mut out)?;
 /// assert_eq!(out, [1.0, 2.0]);
-/// # Ok::<(), tiff_predictor::Error>(())
+/// # Ok::<(), deltiff::Error>(())
 /// ```
 #[inline]
 pub fn decode_row_to_planar_in_place<T: FloatSample>(
@@ -1046,7 +1046,7 @@ pub fn decode_row_to_planar_in_place<T: FloatSample>(
 ///
 /// # Examples
 /// ```
-/// use tiff_predictor::{predictor3, ByteOrder, FloatWidth, Layout};
+/// use deltiff::{predictor3, ByteOrder, FloatWidth, Layout};
 ///
 /// let layout = Layout::row(2, 1)?;
 /// let mut row = [0x3F, 0x01, 0x40, 0x80, 0, 0, 0, 0];
@@ -1060,7 +1060,7 @@ pub fn decode_row_to_planar_in_place<T: FloatSample>(
 /// )?;
 /// let expected: Vec<u8> = [1.0f32, 2.0].iter().flat_map(|v| v.to_le_bytes()).collect();
 /// assert_eq!(row.as_slice(), expected.as_slice());
-/// # Ok::<(), tiff_predictor::Error>(())
+/// # Ok::<(), deltiff::Error>(())
 /// ```
 #[inline]
 pub fn decode_row_chunky_in_place(
@@ -1085,14 +1085,14 @@ pub fn decode_row_chunky_in_place(
 ///
 /// # Examples
 /// ```
-/// use tiff_predictor::{predictor3, Layout};
+/// use deltiff::{predictor3, Layout};
 ///
 /// let layout = Layout::row(2, 1)?;
 /// let mut row = [0u8; 8];
 /// let mut scratch = [0u8; 8];
 /// predictor3::encode_row_from_planar(&[1.0f32, 2.0], layout, &mut row, &mut scratch)?;
 /// assert_eq!(row, [0x3F, 0x01, 0x40, 0x80, 0, 0, 0, 0]);
-/// # Ok::<(), tiff_predictor::Error>(())
+/// # Ok::<(), deltiff::Error>(())
 /// ```
 #[inline]
 pub fn encode_row_from_planar<T: FloatSample>(
@@ -1116,7 +1116,7 @@ pub fn encode_row_from_planar<T: FloatSample>(
 ///
 /// # Examples
 /// ```
-/// use tiff_predictor::{predictor3, ByteOrder, FloatWidth, Layout};
+/// use deltiff::{predictor3, ByteOrder, FloatWidth, Layout};
 ///
 /// let layout = Layout::row(2, 1)?;
 /// let mut row: Vec<u8> = [1.0f32, 2.0].iter().flat_map(|v| v.to_le_bytes()).collect();
@@ -1129,7 +1129,7 @@ pub fn encode_row_from_planar<T: FloatSample>(
 ///     &mut scratch,
 /// )?;
 /// assert_eq!(row, [0x3F, 0x01, 0x40, 0x80, 0, 0, 0, 0]);
-/// # Ok::<(), tiff_predictor::Error>(())
+/// # Ok::<(), deltiff::Error>(())
 /// ```
 #[inline]
 pub fn encode_row_chunky_in_place(
@@ -1181,7 +1181,7 @@ fn check_decode<T: FloatSample>(src_len: usize, l: Layout, dst_len: usize) -> Re
 ///
 /// # Examples
 /// ```
-/// use tiff_predictor::{predictor3, FloatWidth, Layout};
+/// use deltiff::{predictor3, FloatWidth, Layout};
 ///
 /// // One row of [1.0, 2.0] as f64, Predictor-3 encoded.
 /// let layout = Layout::planar(2, 1)?;
@@ -1191,7 +1191,7 @@ fn check_decode<T: FloatSample>(src_len: usize, l: Layout, dst_len: usize) -> Re
 /// let mut out = [0f64; 2];
 /// predictor3::decode_to_planar(&tile, layout, &mut out, &mut scratch)?;
 /// assert_eq!(out, [1.0, 2.0]);
-/// # Ok::<(), tiff_predictor::Error>(())
+/// # Ok::<(), deltiff::Error>(())
 /// ```
 pub fn decode_to_planar<T: FloatSample>(
     src: &[u8],
@@ -1216,14 +1216,14 @@ pub fn decode_to_planar<T: FloatSample>(
 ///
 /// # Examples
 /// ```
-/// use tiff_predictor::{predictor3, Layout};
+/// use deltiff::{predictor3, Layout};
 ///
 /// // binary16 [1.0, 2.0] = [0x3C00, 0x4000], Predictor-3 encoded.
 /// let mut tile = [0x3C, 0x04, 0xC0, 0x00];
 /// let mut out = [0u16; 2];
 /// predictor3::decode_to_planar_in_place(&mut tile, Layout::planar(2, 1)?, &mut out)?;
 /// assert_eq!(out, [0x3C00, 0x4000]);
-/// # Ok::<(), tiff_predictor::Error>(())
+/// # Ok::<(), deltiff::Error>(())
 /// ```
 pub fn decode_to_planar_in_place<T: FloatSample>(
     buf: &mut [u8],
@@ -1257,7 +1257,7 @@ fn decode_chunky<const B: usize>(buf: &mut [u8], l: Layout, order: ByteOrder, sc
 ///
 /// # Examples
 /// ```
-/// use tiff_predictor::{predictor3, ByteOrder, FloatWidth, Layout};
+/// use deltiff::{predictor3, ByteOrder, FloatWidth, Layout};
 ///
 /// let layout = Layout::planar(3, 1)?;
 /// let mut scratch = vec![0u8; predictor3::scratch_len(layout, FloatWidth::F32)];
@@ -1278,7 +1278,7 @@ fn decode_chunky<const B: usize>(buf: &mut [u8], l: Layout, order: ByteOrder, sc
 ///     &mut scratch,
 /// )?;
 /// assert_eq!(tile, orig);
-/// # Ok::<(), tiff_predictor::Error>(())
+/// # Ok::<(), deltiff::Error>(())
 /// ```
 pub fn decode_chunky_in_place(
     buf: &mut [u8],
@@ -1342,7 +1342,7 @@ fn encode_planar<const B: usize, T: FloatSample>(
 ///
 /// # Examples
 /// ```
-/// use tiff_predictor::{predictor3, Layout};
+/// use deltiff::{predictor3, Layout};
 ///
 /// // 1.0 = 0x3F800000, 2.0 = 0x40000000: MSB-first planes [3F 40][80 00][00 00][00 00],
 /// // differenced bytewise across the row.
@@ -1350,7 +1350,7 @@ fn encode_planar<const B: usize, T: FloatSample>(
 /// let mut scratch = [0u8; 8];
 /// predictor3::encode_from_planar(&[1.0f32, 2.0], Layout::planar(2, 1)?, &mut tile, &mut scratch)?;
 /// assert_eq!(tile, [0x3F, 0x01, 0x40, 0x80, 0, 0, 0, 0]);
-/// # Ok::<(), tiff_predictor::Error>(())
+/// # Ok::<(), deltiff::Error>(())
 /// ```
 pub fn encode_from_planar<T: FloatSample>(
     src: &[T],
@@ -1388,7 +1388,7 @@ pub fn encode_from_planar<T: FloatSample>(
 ///
 /// # Examples
 /// ```
-/// use tiff_predictor::{predictor3, ByteOrder, FloatWidth, Layout};
+/// use deltiff::{predictor3, ByteOrder, FloatWidth, Layout};
 ///
 /// let layout = Layout::planar(3, 1)?;
 /// let mut scratch = vec![0u8; predictor3::scratch_len(layout, FloatWidth::F32)];
@@ -1404,7 +1404,7 @@ pub fn encode_from_planar<T: FloatSample>(
 /// let mut out = [0f32; 3];
 /// predictor3::decode_to_planar(&tile, layout, &mut out, &mut scratch)?;
 /// assert_eq!(out, [1.0, 2.0, 3.0]);
-/// # Ok::<(), tiff_predictor::Error>(())
+/// # Ok::<(), deltiff::Error>(())
 /// ```
 pub fn encode_chunky_in_place(
     buf: &mut [u8],

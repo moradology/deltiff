@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Differential oracle: tiff-predictor vs libtiff, both directions. See oracle/README.md.
+# Differential oracle: deltiff vs libtiff, both directions. See oracle/README.md.
 #
 #   oracle/run.sh                  # use the libtiff found by pkg-config
 #   LIBTIFF_PREFIX=/opt/libtiff oracle/run.sh
@@ -28,5 +28,5 @@ ${CC:-cc} -Wall -Wextra -O1 -o "$out/libtiff_oracle" oracle/libtiff_oracle.c \
   $(pkg-config --cflags --libs libtiff-4 zlib)
 echo "oracle: $("$out/libtiff_oracle" version | head -1)"
 
-TIFF_PREDICTOR_LIBTIFF_ORACLE="$out/libtiff_oracle" TIFF_PREDICTOR_ORACLE_REQUIRED=1 \
+DELTIFF_LIBTIFF_ORACLE="$out/libtiff_oracle" DELTIFF_ORACLE_REQUIRED=1 \
   cargo test --test libtiff_oracle -- --nocapture

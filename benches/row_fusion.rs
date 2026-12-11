@@ -16,7 +16,7 @@ use std::hint::black_box;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use tiff_predictor::{ByteOrder, FloatWidth, Layout, SampleWidth, predictor2, predictor3};
+use deltiff::{ByteOrder, FloatWidth, Layout, SampleWidth, predictor2, predictor3};
 
 // ---------------------------------------------------------------------------
 // Zero-allocation verifier

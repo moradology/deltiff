@@ -11,8 +11,8 @@
 
 use arbitrary::Arbitrary;
 use libfuzzer_sys::fuzz_target;
-use tiff_predictor::predictor3::{self, FloatSample};
-use tiff_predictor::{ByteOrder, Error, FloatWidth, Layout};
+use deltiff::predictor3::{self, FloatSample};
+use deltiff::{ByteOrder, Error, FloatWidth, Layout};
 
 const PAD: u8 = 0x6B;
 

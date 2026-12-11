@@ -1,5 +1,5 @@
 [package]
-name = "tiff-predictor-fuzz"
+name = "deltiff-fuzz"
 version = "0.0.0"
 publish = false
 edition = "2024"
@@ -10,7 +10,7 @@ cargo-fuzz = true
 [dependencies]
 libfuzzer-sys = "0.4"
 arbitrary = { version = "1", features = ["derive"] }
-tiff-predictor = { path = ".." }
+deltiff = { path = ".." }
 
 # Keep the fuzz crate out of any parent workspace.
 [workspace]

@@ -22,7 +22,7 @@
 //!
 //! # Examples
 //! ```
-//! use tiff_predictor::shuffle;
+//! use deltiff::shuffle;
 //!
 //! // Flat-buffer shuffle / unshuffle (contiguous planes):
 //! let src = [1u8, 2, 3, 4, 5, 6];
@@ -38,7 +38,7 @@
 //! let (mut p0, mut p1) = ([0u8; 3], [0u8; 3]);
 //! shuffle::shuffle_planes(&src, [&mut p0, &mut p1])?;
 //! assert_eq!((p0, p1), ([1, 3, 5], [2, 4, 6]));
-//! # Ok::<(), tiff_predictor::Error>(())
+//! # Ok::<(), deltiff::Error>(())
 //! ```
 
 use crate::rows::{SimdToken, shuffle2_msb_first, shuffle4_msb_first, shuffle8_msb_first};
@@ -703,7 +703,7 @@ fn check_flat_lengths(src_len: usize, dst_len: usize, elem_size: usize) -> Resul
 ///
 /// # Examples
 /// ```
-/// use tiff_predictor::shuffle;
+/// use deltiff::shuffle;
 ///
 /// let codec = shuffle::Codec::new();
 /// let src = [0x11u8, 0x22, 0x33, 0x44, 0xAA, 0xBB, 0xCC, 0xDD];
@@ -714,7 +714,7 @@ fn check_flat_lengths(src_len: usize, dst_len: usize, elem_size: usize) -> Resul
 /// let mut back = [0u8; 8];
 /// codec.unshuffle_bytes(&shuffled, &mut back, 4)?;
 /// assert_eq!(back, src);
-/// # Ok::<(), tiff_predictor::Error>(())
+/// # Ok::<(), deltiff::Error>(())
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Codec {
@@ -912,7 +912,7 @@ impl Codec {
 ///
 /// # Examples
 /// ```
-/// use tiff_predictor::{shuffle, Error};
+/// use deltiff::{shuffle, Error};
 ///
 /// let src = [0x11u8, 0x22, 0x33, 0x44, 0xAA, 0xBB, 0xCC, 0xDD];
 /// let mut p = [[0u8; 2]; 4];
@@ -944,13 +944,13 @@ pub fn shuffle_planes<const N: usize>(src: &[u8], planes: [&mut [u8]; N]) -> Res
 ///
 /// # Examples
 /// ```
-/// use tiff_predictor::shuffle;
+/// use deltiff::shuffle;
 ///
 /// let planes: [&[u8]; 4] = [&[0x11, 0xAA], &[0x22, 0xBB], &[0x33, 0xCC], &[0x44, 0xDD]];
 /// let mut dst = [0u8; 8];
 /// shuffle::unshuffle_planes(planes, &mut dst)?;
 /// assert_eq!(dst, [0x11, 0x22, 0x33, 0x44, 0xAA, 0xBB, 0xCC, 0xDD]);
-/// # Ok::<(), tiff_predictor::Error>(())
+/// # Ok::<(), deltiff::Error>(())
 /// ```
 #[inline]
 pub fn unshuffle_planes<const N: usize>(planes: [&[u8]; N], dst: &mut [u8]) -> Result<()> {
@@ -969,13 +969,13 @@ pub fn unshuffle_planes<const N: usize>(planes: [&[u8]; N], dst: &mut [u8]) -> R
 ///
 /// # Examples
 /// ```
-/// use tiff_predictor::shuffle;
+/// use deltiff::shuffle;
 ///
 /// let src = [0x11u8, 0x22, 0x33, 0x44, 0xAA, 0xBB, 0xCC, 0xDD];
 /// let mut dst = [0u8; 8];
 /// shuffle::shuffle_bytes(&src, &mut dst, 4)?;
 /// assert_eq!(dst, [0x11, 0xAA, 0x22, 0xBB, 0x33, 0xCC, 0x44, 0xDD]);
-/// # Ok::<(), tiff_predictor::Error>(())
+/// # Ok::<(), deltiff::Error>(())
 /// ```
 #[inline]
 pub fn shuffle_bytes(src: &[u8], dst: &mut [u8], elem_size: usize) -> Result<()> {
@@ -996,13 +996,13 @@ pub fn shuffle_bytes(src: &[u8], dst: &mut [u8], elem_size: usize) -> Result<()>
 ///
 /// # Examples
 /// ```
-/// use tiff_predictor::shuffle;
+/// use deltiff::shuffle;
 ///
 /// let shuffled = [0x11u8, 0xAA, 0x22, 0xBB, 0x33, 0xCC, 0x44, 0xDD];
 /// let mut dst = [0u8; 8];
 /// shuffle::unshuffle_bytes(&shuffled, &mut dst, 4)?;
 /// assert_eq!(dst, [0x11, 0x22, 0x33, 0x44, 0xAA, 0xBB, 0xCC, 0xDD]);
-/// # Ok::<(), tiff_predictor::Error>(())
+/// # Ok::<(), deltiff::Error>(())
 /// ```
 #[inline]
 pub fn unshuffle_bytes(src: &[u8], dst: &mut [u8], elem_size: usize) -> Result<()> {

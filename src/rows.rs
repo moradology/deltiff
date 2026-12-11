@@ -455,9 +455,9 @@ impl SimdToken {
 /// compiled with `-C target-feature=+avx2`. NEON is mandatory on `aarch64`; WASM requires the
 /// `simd128` target feature at compile time. Everything else is scalar-only.
 ///
-/// Building with `RUSTFLAGS="--cfg tiff_predictor_force_scalar"` forces the scalar paths on
+/// Building with `RUSTFLAGS="--cfg deltiff_force_scalar"` forces the scalar paths on
 /// every target (used for scalar-control CI runs and Miri).
-#[cfg(all(target_arch = "x86_64", not(tiff_predictor_force_scalar)))]
+#[cfg(all(target_arch = "x86_64", not(deltiff_force_scalar)))]
 #[inline]
 fn simd_detected() -> bool {
     #[cfg(feature = "std")]
@@ -475,7 +475,7 @@ fn simd_detected() -> bool {
         all(target_arch = "aarch64", target_feature = "neon"),
         all(target_arch = "wasm32", target_feature = "simd128")
     ),
-    not(tiff_predictor_force_scalar)
+    not(deltiff_force_scalar)
 ))]
 #[inline]
 fn simd_detected() -> bool {
@@ -483,7 +483,7 @@ fn simd_detected() -> bool {
 }
 
 #[cfg(any(
-    tiff_predictor_force_scalar,
+    deltiff_force_scalar,
     not(any(
         all(target_arch = "aarch64", target_feature = "neon"),
         target_arch = "x86_64",
@@ -1415,7 +1415,7 @@ mod neon_gate_tests {
     fn neon_feature_enables_simd_dispatch() {
         assert_eq!(
             super::SimdToken::detect().is_some(),
-            !cfg!(tiff_predictor_force_scalar)
+            !cfg!(deltiff_force_scalar)
         );
     }
 }

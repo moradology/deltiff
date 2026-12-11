@@ -16,7 +16,7 @@
 //! # Quickstart
 //!
 //! ```
-//! use tiff_predictor::{predictor3, FloatWidth, Layout};
+//! use deltiff::{predictor3, FloatWidth, Layout};
 //!
 //! // A 4x2 single-band f32 tile.
 //! let layout = Layout::planar(4, 2)?;
@@ -32,7 +32,7 @@
 //! let mut decoded = vec![0f32; 8];
 //! predictor3::decode_to_planar(&tile, layout, &mut decoded, &mut scratch)?;
 //! assert_eq!(decoded, pixels);
-//! # Ok::<(), tiff_predictor::Error>(())
+//! # Ok::<(), deltiff::Error>(())
 //! ```
 //!
 //! # Features

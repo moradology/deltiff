@@ -1,5 +1,5 @@
 /*
- * libtiff side of the tiff-predictor differential oracle (see oracle/README.md).
+ * libtiff side of the deltiff differential oracle (see oracle/README.md).
  *
  *   libtiff_oracle version
  *   libtiff_oracle decode W H SPP BITS FLOAT PLANAR ORDER PRED RPS native.bin pred.bin
@@ -12,7 +12,7 @@
  *           libtiff's caller sees them), then the raw strips are read back, inflated with zlib
  *           only, and concatenated into pred.bin. libtiff's own TIFFReadEncodedStrip must also
  *           reproduce native.bin, which proves the oracle itself is self-consistent.
- *   encode: pred.bin (predictor bytes produced by tiff-predictor) is deflated here, stored with
+ *   encode: pred.bin (predictor bytes produced by deltiff) is deflated here, stored with
  *           TIFFWriteRawStrip, and libtiff must decode it (TIFFReadEncodedStrip) to native.bin.
  *
  * Exit status 0 on agreement; otherwise a diagnostic on stderr and status 1 (2 for usage).
@@ -128,7 +128,7 @@ int main(int argc, char **argv) {
         .pred = atoi(argv[9]), .rps = atoi(argv[10]),
     };
     const char *native_path = argv[11], *pred_path = argv[12];
-    char tmp[] = "/tmp/tiff-predictor-oracle-XXXXXX";
+    char tmp[] = "/tmp/deltiff-oracle-XXXXXX";
     int fd = mkstemp(tmp);
     if (fd < 0) { perror("mkstemp"); return 2; }
     close(fd);

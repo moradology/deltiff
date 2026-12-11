@@ -1,10 +1,10 @@
 [package]
-name = "tiff-predictor"
+name = "deltiff"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.88"
 license = "MIT"
-repository = "https://github.com/moradology/tiff-predictor"
+repository = "https://github.com/moradology/deltiff"
 description = "SIMD-accelerated TIFF Predictor 2 and 3 (horizontal differencing, floating-point) plus byte-plane shuffle/unshuffle"
 readme = "README.md"
 keywords = ["tiff", "geotiff", "predictor", "simd", "compression"]
@@ -31,7 +31,7 @@ unsafe_op_in_unsafe_fn = "deny"
 missing_docs = "warn"
 missing_debug_implementations = "warn"
 unreachable_pub = "warn"
-unexpected_cfgs = { level = "warn", check-cfg = ["cfg(tiff_predictor_force_scalar)", "cfg(docsrs)"] }
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(deltiff_force_scalar)", "cfg(docsrs)"] }
 
 [lints.clippy]
 undocumented_unsafe_blocks = "deny"

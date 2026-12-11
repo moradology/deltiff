@@ -1,4 +1,4 @@
-# `tiff-predictor`
+# `deltiff`
 
 **SIMD-accelerated TIFF Predictor 2 (horizontal differencing), Predictor 3 (floating-point byte-plane differencing), and 2/4/8-byte plane shuffle/unshuffle.** Pure buffer-in / buffer-out, zero dependencies, `no_std` with no allocator. Extracted from [cogzilla](https://github.com/moradology/cogzilla).
 
@@ -7,9 +7,9 @@ Not yet published to crates.io.
 ## Example
 
 ```rust
-use tiff_predictor::{ByteOrder, FloatWidth, Layout, SampleWidth, predictor2, predictor3, shuffle};
+use deltiff::{ByteOrder, FloatWidth, Layout, SampleWidth, predictor2, predictor3, shuffle};
 
-fn main() -> Result<(), tiff_predictor::Error> {
+fn main() -> Result<(), deltiff::Error> {
     // Predictor 2: undo horizontal differencing in place on a 4x1 RGB u8 tile.
     let layout = Layout::new(4, 1, 3)?;
     let mut rgb = vec![10u8, 20, 30, 1, 1, 1, 1, 1, 1, 1, 1, 1];
@@ -68,7 +68,7 @@ fn main() -> Result<(), tiff_predictor::Error> {
 | `unshuffle_{planes,bytes}` (2/4/8) | yes | L1-tiled autovec | yes |
 | `shuffle_{planes,bytes}` (2/4/8) | yes (4) | yes (2, 4, 8) | scalar |
 
-**Verification:** CI runs the full test suite natively on x86_64 (AVX2) and `ubuntu-24.04-arm` (NEON), under wasmtime on `wasm32-wasip1` with `simd128`, and repeats each run with `RUSTFLAGS="--cfg tiff_predictor_force_scalar"` as a scalar control. Every vector kernel is also compared bit-for-bit against its scalar counterpart on misaligned subslices with every tail length. A pinned `libtiff` differential oracle ([`oracle/`](oracle), [`tests/libtiff_oracle.rs`](tests/libtiff_oracle.rs), [`.github/workflows/oracle.yml`](.github/workflows/oracle.yml)) verifies both decode and encode byte-for-byte against `libtiff` on every push and PR. The scalar path runs under Miri, and two `cargo-fuzz` targets (`p2_layout`, `p3_planes`; see [`fuzz/`](fuzz)) get a short smoke run on both architectures.
+**Verification:** CI runs the full test suite natively on x86_64 (AVX2) and `ubuntu-24.04-arm` (NEON), under wasmtime on `wasm32-wasip1` with `simd128`, and repeats each run with `RUSTFLAGS="--cfg deltiff_force_scalar"` as a scalar control. Every vector kernel is also compared bit-for-bit against its scalar counterpart on misaligned subslices with every tail length. A pinned `libtiff` differential oracle ([`oracle/`](oracle), [`tests/libtiff_oracle.rs`](tests/libtiff_oracle.rs), [`.github/workflows/oracle.yml`](.github/workflows/oracle.yml)) verifies both decode and encode byte-for-byte against `libtiff` on every push and PR. The scalar path runs under Miri, and two `cargo-fuzz` targets (`p2_layout`, `p3_planes`; see [`fuzz/`](fuzz)) get a short smoke run on both architectures.
 
 ## Features and MSRV
 

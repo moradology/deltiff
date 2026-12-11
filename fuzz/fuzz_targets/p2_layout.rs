@@ -9,7 +9,7 @@
 
 use arbitrary::Arbitrary;
 use libfuzzer_sys::fuzz_target;
-use tiff_predictor::{BufferRole, ByteOrder, Error, Layout, SampleWidth, predictor2};
+use deltiff::{BufferRole, ByteOrder, Error, Layout, SampleWidth, predictor2};
 
 const PAD: u8 = 0xA5;
 

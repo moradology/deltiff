@@ -1,16 +1,16 @@
 //! Differential oracle against libtiff. See `oracle/README.md`.
 //!
-//! Skipped unless `TIFF_PREDICTOR_LIBTIFF_ORACLE` names the compiled `oracle/libtiff_oracle.c`
+//! Skipped unless `DELTIFF_LIBTIFF_ORACLE` names the compiled `oracle/libtiff_oracle.c`
 //! helper, so plain `cargo test` needs neither libtiff nor a C compiler. `oracle/run.sh` builds
 //! the helper against the pinned libtiff and runs this test with the variable set (and
-//! `TIFF_PREDICTOR_ORACLE_REQUIRED=1`, which turns a missing helper into a failure).
+//! `DELTIFF_ORACLE_REQUIRED=1`, which turns a missing helper into a failure).
 
 #![cfg(target_endian = "little")] // samples are compared as host-order bytes
 
+use deltiff::predictor3::FloatSample;
+use deltiff::{ByteOrder, FloatWidth, Layout, SampleWidth, predictor2, predictor3};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use tiff_predictor::predictor3::FloatSample;
-use tiff_predictor::{ByteOrder, FloatWidth, Layout, SampleWidth, predictor2, predictor3};
 
 #[derive(Clone, Copy, Debug)]
 struct Case {
@@ -281,13 +281,13 @@ fn check(exe: &Path, dir: &Path, c: &Case, seed: u64) -> Result<(), String> {
         .map_err(|e| format!("encode: {e}"))?;
     // The two directions must also agree byte-for-byte on the predictor stream itself.
     if enc != pred {
-        return Err("encode: tiff-predictor stream differs from libtiff's own encoder".into());
+        return Err("encode: deltiff stream differs from libtiff's own encoder".into());
     }
     Ok(())
 }
 
 fn helper() -> Option<PathBuf> {
-    match std::env::var_os("TIFF_PREDICTOR_LIBTIFF_ORACLE") {
+    match std::env::var_os("DELTIFF_LIBTIFF_ORACLE") {
         Some(p) => {
             let p = PathBuf::from(p);
             assert!(p.exists(), "oracle helper {} does not exist", p.display());
@@ -295,11 +295,11 @@ fn helper() -> Option<PathBuf> {
         }
         None => {
             assert!(
-                std::env::var_os("TIFF_PREDICTOR_ORACLE_REQUIRED").is_none(),
-                "TIFF_PREDICTOR_ORACLE_REQUIRED is set but TIFF_PREDICTOR_LIBTIFF_ORACLE is not"
+                std::env::var_os("DELTIFF_ORACLE_REQUIRED").is_none(),
+                "DELTIFF_ORACLE_REQUIRED is set but DELTIFF_LIBTIFF_ORACLE is not"
             );
             eprintln!(
-                "skipping libtiff oracle: TIFF_PREDICTOR_LIBTIFF_ORACLE not set (see oracle/run.sh)"
+                "skipping libtiff oracle: DELTIFF_LIBTIFF_ORACLE not set (see oracle/run.sh)"
             );
             None
         }
@@ -308,10 +308,7 @@ fn helper() -> Option<PathBuf> {
 
 fn run_matrix(pred: u8, bit_depths: &[usize]) {
     let Some(exe) = helper() else { return };
-    let dir = std::env::temp_dir().join(format!(
-        "tiff-predictor-oracle-{pred}-{}",
-        std::process::id()
-    ));
+    let dir = std::env::temp_dir().join(format!("deltiff-oracle-{pred}-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let (mut ran, mut failures) = (0, Vec::new());
     for &bits in bit_depths {

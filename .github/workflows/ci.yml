@@ -42,8 +42,8 @@ jobs:
           ! grep -q '^oracle/' /tmp/pkg.txt
           cargo package --allow-dirty --no-verify
           rm -rf /tmp/pkg-verify && mkdir -p /tmp/pkg-verify
-          tar -xzf target/package/tiff-predictor-*.crate -C /tmp/pkg-verify
-          (cd /tmp/pkg-verify/tiff-predictor-* && cargo test --lib --all-features)
+          tar -xzf target/package/deltiff-*.crate -C /tmp/pkg-verify
+          (cd /tmp/pkg-verify/deltiff-* && cargo test --lib --all-features)
 
   # Native execution: AVX2 on x86_64 and NEON on aarch64, each with a forced-scalar control run.
   test:
@@ -67,7 +67,7 @@ jobs:
       - name: Test (scalar control)
         run: cargo test --all-targets --all-features
         env:
-          RUSTFLAGS: --cfg tiff_predictor_force_scalar
+          RUSTFLAGS: --cfg deltiff_force_scalar
 
   # wasm32: type-check the browser target and execute the test suite under wasmtime,
   # with simd128 and as a scalar control.
@@ -120,7 +120,7 @@ jobs:
       - name: Miri (scalar path)
         run: cargo miri test --lib
         env:
-          RUSTFLAGS: --cfg tiff_predictor_force_scalar
+          RUSTFLAGS: --cfg deltiff_force_scalar
 
   docs:
     runs-on: thales

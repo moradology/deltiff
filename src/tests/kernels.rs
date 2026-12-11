@@ -130,7 +130,7 @@ fn encode_row_p2_simd_matches_scalar_for_every_width_stride_and_byte_order() {
 #[test]
 fn simd_token_is_zero_sized_and_tracks_detection() {
     assert_eq!(core::mem::size_of::<SimdToken>(), 0);
-    if cfg!(tiff_predictor_force_scalar) {
+    if cfg!(deltiff_force_scalar) {
         assert!(SimdToken::detect().is_none());
     }
 }

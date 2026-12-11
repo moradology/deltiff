@@ -15,7 +15,7 @@ impl ByteOrder {
     /// Native byte order of the target architecture.
     ///
     /// ```
-    /// use tiff_predictor::ByteOrder;
+    /// use deltiff::ByteOrder;
     ///
     /// #[cfg(target_endian = "little")]
     /// assert_eq!(ByteOrder::NATIVE, ByteOrder::Little);
@@ -61,7 +61,7 @@ impl SampleWidth {
     /// The width for `n`-byte samples, or `None` unless `n` is 1, 2, 4 or 8.
     ///
     /// ```
-    /// use tiff_predictor::SampleWidth;
+    /// use deltiff::SampleWidth;
     ///
     /// assert_eq!(SampleWidth::from_bytes(2), Some(SampleWidth::Two));
     /// assert_eq!(SampleWidth::from_bytes(3), None);
@@ -123,7 +123,7 @@ impl FloatWidth {
     /// The width for `n`-byte floats, or `None` unless `n` is 2, 4 or 8.
     ///
     /// ```
-    /// use tiff_predictor::FloatWidth;
+    /// use deltiff::FloatWidth;
     ///
     /// assert_eq!(FloatWidth::from_bytes(4), Some(FloatWidth::F32));
     /// assert_eq!(FloatWidth::from_bytes(1), None);
@@ -204,7 +204,7 @@ impl fmt::Display for FloatWidth {
 ///
 /// # Examples
 /// ```
-/// use tiff_predictor::{Layout, TileDims};
+/// use deltiff::{Layout, TileDims};
 ///
 /// let layout = Layout::from_dims(TileDims {
 ///     width: 256,
@@ -213,7 +213,7 @@ impl fmt::Display for FloatWidth {
 /// })?;
 /// assert_eq!(layout, Layout::new(256, 128, 3)?);
 /// assert_eq!(TileDims::from(layout).width, 256);
-/// # Ok::<(), tiff_predictor::Error>(())
+/// # Ok::<(), deltiff::Error>(())
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct TileDims {
@@ -268,7 +268,7 @@ impl From<Layout> for TileDims {
 ///
 /// # Examples
 /// ```
-/// use tiff_predictor::{Error, FloatWidth, Layout, SampleWidth};
+/// use deltiff::{Error, FloatWidth, Layout, SampleWidth};
 ///
 /// let l = Layout::new(256, 256, 3)?;
 /// assert_eq!(l.sample_count(), 256 * 256 * 3);
@@ -340,12 +340,12 @@ impl Layout {
     ///
     /// # Examples
     /// ```
-    /// use tiff_predictor::{FloatWidth, Layout};
+    /// use deltiff::{FloatWidth, Layout};
     ///
     /// let tile = Layout::planar(256, 256)?;
     /// assert_eq!(tile.samples_per_pixel(), 1);
     /// assert_eq!(tile.float_byte_len(FloatWidth::F32), 256 * 256 * 4);
-    /// # Ok::<(), tiff_predictor::Error>(())
+    /// # Ok::<(), deltiff::Error>(())
     /// ```
     #[inline]
     pub const fn planar(width: usize, height: usize) -> Result<Self> {
@@ -364,14 +364,14 @@ impl Layout {
     ///
     /// # Examples
     /// ```
-    /// use tiff_predictor::{Layout, SampleWidth};
+    /// use deltiff::{Layout, SampleWidth};
     ///
     /// let row = Layout::row(256, 3)?;
     /// assert_eq!(row.width(), 256);
     /// assert_eq!(row.height(), 1);
     /// assert_eq!(row.samples_per_row(), 256 * 3);
     /// assert_eq!(row.row_bytes(SampleWidth::Two), 256 * 3 * 2);
-    /// # Ok::<(), tiff_predictor::Error>(())
+    /// # Ok::<(), deltiff::Error>(())
     /// ```
     #[inline]
     pub const fn row(width: usize, samples_per_pixel: usize) -> Result<Self> {

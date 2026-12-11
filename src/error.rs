@@ -104,7 +104,7 @@ impl fmt::Display for Error {
 
 impl core::error::Error for Error {}
 
-/// Convenience alias for `Result<T, tiff_predictor::Error>`.
+/// Convenience alias for `Result<T, deltiff::Error>`.
 pub type Result<T> = core::result::Result<T, Error>;
 
 /// Fail with [`Error::BufferTooSmall`] unless `got >= needed`.
