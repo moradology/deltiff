@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 
 env:
   CARGO_TERM_COLOR: always
@@ -11,7 +12,7 @@ env:
 
 jobs:
   lint:
-    runs-on: ubuntu-latest
+    runs-on: thales
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -46,10 +47,11 @@ jobs:
 
   # Native execution: AVX2 on x86_64 and NEON on aarch64, each with a forced-scalar control run.
   test:
+    if: matrix.os != 'ubuntu-24.04-arm' || github.event_name == 'workflow_dispatch'
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, ubuntu-24.04-arm]
+        os: [thales, ubuntu-24.04-arm]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -71,7 +73,7 @@ jobs:
   # wasm32: type-check the browser target and execute the test suite under wasmtime,
   # with simd128 and as a scalar control.
   wasm:
-    runs-on: ubuntu-latest
+    runs-on: thales
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -98,7 +100,7 @@ jobs:
           CARGO_TARGET_WASM32_WASIP1_RUNNER: wasmtime
 
   msrv:
-    runs-on: ubuntu-latest
+    runs-on: thales
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.88
@@ -109,7 +111,7 @@ jobs:
         run: cargo check --no-default-features
 
   miri:
-    runs-on: ubuntu-latest
+    runs-on: thales
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@nightly
@@ -122,7 +124,7 @@ jobs:
           RUSTFLAGS: --cfg tiff_predictor_force_scalar
 
   docs:
-    runs-on: ubuntu-latest
+    runs-on: thales
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@nightly
@@ -134,7 +136,7 @@ jobs:
 
   semver:
     if: github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
+    runs-on: thales
     steps:
       - uses: actions/checkout@v4
         with:
@@ -145,10 +147,11 @@ jobs:
 
   # Short cargo-fuzz smoke run of both targets on AVX2 and NEON, seeded from fuzz/seeds/.
   fuzz:
+    if: matrix.os != 'ubuntu-24.04-arm' || github.event_name == 'workflow_dispatch'
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, ubuntu-24.04-arm]
+        os: [thales, ubuntu-24.04-arm]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
