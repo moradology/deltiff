@@ -14,7 +14,7 @@ fn main() {
             }
         })
         .collect();
-    for bytes in input.chunks_exact_mut(2048) {
+    for bytes in input.as_chunks_mut::<2048>().0 {
         codec
             .encode_row_from_planar(&row, bytes, &mut [0; 2048])
             .unwrap()
