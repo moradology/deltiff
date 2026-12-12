@@ -1,12 +1,12 @@
-//! Register-fused `f32` nodata normalization and min/max statistics during TIFF decode.
+//! Decode-time `f32` nodata normalization and min/max statistics during TIFF decode.
 //!
-//! Computes finite min/max and validity flags in the same SIMD registers that decode
-//! Predictor 1, Predictor 2, or Predictor 3, avoiding a second pass over the tile buffer.
+//! Computes extrema and validity during Predictor 1, 2 or 3 decoding. Depending on the
+//! backend, reduction runs in the decoder or immediately after each row.
 
 use crate::error::{BufferRole, Error, Result};
 use crate::layout::{ByteOrder, Layout};
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(all(target_arch = "x86_64", not(deltiff_force_scalar)))]
 #[inline]
 fn has_avx2() -> bool {
     #[cfg(feature = "std")]
@@ -93,7 +93,7 @@ fn validate_src_len(src_len: usize, needed: usize) -> Result<()> {
 // Portable SIMD f32 stats primitives (AVX2, NEON, WASM simd128)
 // ============================================================================
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(all(target_arch = "x86_64", not(deltiff_force_scalar)))]
 #[allow(unsafe_op_in_unsafe_fn, clippy::undocumented_unsafe_blocks)]
 mod simd_f32 {
     use core::arch::x86_64::*;
@@ -491,7 +491,7 @@ mod simd_f32 {
     }
 }
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(all(target_arch = "aarch64", not(deltiff_force_scalar)))]
 #[allow(unsafe_op_in_unsafe_fn, clippy::undocumented_unsafe_blocks)]
 mod simd_f32 {
     use core::arch::aarch64::*;
@@ -650,12 +650,12 @@ pub fn copy_f32_le_with_stats(
         return Ok(F32Stats::EMPTY);
     }
 
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(all(target_arch = "x86_64", not(deltiff_force_scalar)))]
     if has_avx2() {
         // SAFETY: `has_avx2()` verified AVX2 and `src.len() >= dst.len() * 4`.
         return Ok(unsafe { simd_f32::copy_f32_le_with_stats(src, dst, finite_nodata) });
     }
-    #[cfg(target_arch = "aarch64")]
+    #[cfg(all(target_arch = "aarch64", not(deltiff_force_scalar)))]
     {
         // SAFETY: NEON is mandatory on aarch64 and `src.len() >= dst.len() * 4`.
         return Ok(unsafe { simd_f32::copy_f32_le_with_stats(src, dst, finite_nodata) });
@@ -700,14 +700,14 @@ pub fn decode_f32_predictor2_with_stats(
     let h = layout.height();
 
     if order == ByteOrder::Little {
-        #[cfg(target_arch = "x86_64")]
+        #[cfg(all(target_arch = "x86_64", not(deltiff_force_scalar)))]
         if has_avx2() {
             // SAFETY: `has_avx2()` verified AVX2 and lengths checked above.
             return Ok(unsafe {
                 simd_f32::decode_p2_f32_le(src, w, h, &mut dst[..pixels], finite_nodata)
             });
         }
-        #[cfg(target_arch = "aarch64")]
+        #[cfg(all(target_arch = "aarch64", not(deltiff_force_scalar)))]
         {
             // SAFETY: NEON is mandatory on aarch64 and lengths checked above.
             return Ok(unsafe {
@@ -733,7 +733,7 @@ pub fn decode_f32_predictor2_with_stats(
     Ok(stats)
 }
 
-/// Register-fused `f32` Predictor 3 decode directly into planar per-band slices + [`F32Stats`].
+/// Row-wise `f32` Predictor 3 decode directly into planar per-band slices + [`F32Stats`].
 pub fn decode_f32_predictor3_to_planar_with_stats(
     raw: &mut [u8],
     layout: Layout,
@@ -774,7 +774,7 @@ pub fn decode_f32_predictor3_to_planar_with_stats(
     let w = layout.width();
     let h = layout.height();
 
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(all(target_arch = "x86_64", not(deltiff_force_scalar)))]
     if has_avx2() {
         if bands == 1 {
             // SAFETY: `has_avx2()` verified AVX2 and buffer lengths checked above.
@@ -804,14 +804,27 @@ pub fn decode_f32_predictor3_to_planar_with_stats(
         }
     }
 
-    // Generic / non-AVX2 fallback (uses deltiff prefix-sum + scalar unshuffle + stats)
-    let p2_row_layout = Layout::new(spr / bands, 1, bands)?;
+    if bands == 1 {
+        // Reuse the row codec's SIMD unshuffle. Reduce while the row is hot.
+        let codec = crate::predictor3::RowCodec::new(layout);
+        let mut acc = F32Stats::EMPTY;
+        for (row, dst) in raw[..needed_raw]
+            .chunks_exact_mut(row_bytes)
+            .zip(dst_bands[0][..pixels].chunks_exact_mut(w))
+        {
+            codec.decode_row_to_planar_in_place(row, dst)?;
+            for sample in dst {
+                *sample = acc.record_checked(*sample, finite_nodata);
+            }
+        }
+        stats[0] = acc;
+        return Ok(());
+    }
     let p2_codec = crate::predictor2::RowCodec::new(
         Layout::new(row_bytes / bands, 1, bands)?,
         crate::SampleWidth::One,
         ByteOrder::Little,
     );
-    let _ = p2_row_layout;
     for y in 0..h {
         let row = &mut raw[y * row_bytes..(y + 1) * row_bytes];
         p2_codec.decode_row_in_place(row)?;

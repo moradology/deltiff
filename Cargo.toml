@@ -35,3 +35,7 @@ unexpected_cfgs = { level = "warn", check-cfg = ["cfg(deltiff_force_scalar)", "c
 
 [lints.clippy]
 undocumented_unsafe_blocks = "deny"
+
+[[bench]]
+name = "f32_stats"
+harness = false
