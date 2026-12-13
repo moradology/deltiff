@@ -90,3 +90,105 @@ fn reductions_match_scalar_across_row_boundaries_and_simd_tails() {
         }
     }
 }
+
+#[test]
+fn multiband_predictor3_to_planar_with_stats_matches_scalar_reference() {
+    for bands in [2usize, 3, 4, 5] {
+        for width in [1usize, 3, 7, 16, 17, 33] {
+            let height = 2usize;
+            let pixels = width * height;
+            let layout = Layout::new(width, height, bands).unwrap();
+            let nodata = Some(-9999.0_f32);
+
+            let mut expected_planar = vec![vec![0.0_f32; pixels]; bands];
+            let mut expected_stats = vec![F32Stats::EMPTY; bands];
+            let mut interleaved = vec![0.0_f32; pixels * bands];
+            for y in 0..height {
+                for x in 0..width {
+                    let px = y * width + x;
+                    for b in 0..bands {
+                        let v = match (px + b * 3) % 7 {
+                            0 => -9999.0_f32,
+                            1 => f32::NAN,
+                            2 => -0.0_f32,
+                            3 => f32::INFINITY,
+                            _ => (px as f32) * 0.5 - (b as f32) * 10.0,
+                        };
+                        interleaved[px * bands + b] = v;
+                        if v.is_nan() || Some(v) == nodata {
+                            expected_stats[b].any_nodata = true;
+                            expected_planar[b][px] = f32::NAN;
+                        } else {
+                            expected_stats[b].any_valid = true;
+                            expected_stats[b].min = expected_stats[b].min.min(v);
+                            expected_stats[b].max = expected_stats[b].max.max(v);
+                            expected_planar[b][px] = v;
+                        }
+                    }
+                }
+            }
+
+            let row_bytes = width * bands * 4;
+            let mut encoded: Vec<u8> = interleaved.iter().flat_map(|v| v.to_le_bytes()).collect();
+            let codec = predictor3::RowCodec::new(layout);
+            let mut scratch = vec![0u8; row_bytes];
+            for row_out in encoded.chunks_exact_mut(row_bytes) {
+                codec
+                    .encode_row_chunky_in_place(
+                        row_out,
+                        deltiff::FloatWidth::F32,
+                        ByteOrder::Little,
+                        &mut scratch,
+                    )
+                    .unwrap();
+            }
+
+            let mut dst_bufs = vec![vec![42.0_f32; pixels]; bands];
+            let mut dst_slices: Vec<&mut [f32]> =
+                dst_bufs.iter_mut().map(Vec::as_mut_slice).collect();
+            let mut got_stats = vec![F32Stats::EMPTY; bands];
+            stats::decode_f32_predictor3_to_planar_with_stats(
+                &mut encoded,
+                layout,
+                nodata,
+                &mut dst_slices,
+                &mut got_stats,
+            )
+            .unwrap();
+
+            assert_eq!(got_stats, expected_stats, "bands={bands} width={width}");
+            for b in 0..bands {
+                for px in 0..pixels {
+                    let g = dst_bufs[b][px];
+                    let e = expected_planar[b][px];
+                    assert!(
+                        g.to_bits() == e.to_bits() || (g.is_nan() && e.is_nan()),
+                        "bands={bands} width={width} b={b} px={px}: {g} != {e}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn multiband_predictor3_stats_accepts_max_width_zero_height_layout() {
+    // `Layout::new(width, 0, 2)` is valid up to `width = usize::MAX / (2 * 8)`.
+    // The old fallback constructed a synthetic `Layout::new(row_bytes / 2, 1, 2)` whose
+    // 8-byte sample check multiplied by 4x again and failed with `Error::LayoutOverflow`.
+    let max_valid_width = usize::MAX / (2 * 8);
+    let layout = Layout::new(max_valid_width, 0, 2).unwrap();
+    let mut raw = [];
+    let mut b0 = [];
+    let mut b1 = [];
+    let mut stats = [F32Stats::EMPTY; 2];
+    stats::decode_f32_predictor3_to_planar_with_stats(
+        &mut raw,
+        layout,
+        None,
+        &mut [&mut b0, &mut b1],
+        &mut stats,
+    )
+    .unwrap();
+    assert_eq!(stats, [F32Stats::EMPTY; 2]);
+}
