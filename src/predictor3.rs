@@ -335,7 +335,7 @@ impl<'a> Rows<'a> {
 // ---------------------------------------------------------------------------
 
 #[inline(always)]
-fn prefix_sum_bytes(row: &mut [u8], stride: usize, simd: Option<SimdToken>) {
+pub(crate) fn prefix_sum_bytes(row: &mut [u8], stride: usize, simd: Option<SimdToken>) {
     match stride {
         1 => prefix_sum_stride1(row, simd),
         3 => prefix_sum_stride3(row, simd),

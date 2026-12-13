@@ -832,14 +832,10 @@ pub fn decode_f32_predictor3_to_planar_with_stats(
         stats[0] = acc;
         return Ok(());
     }
-    let p2_codec = crate::predictor2::RowCodec::new(
-        Layout::new(row_bytes / bands, 1, bands)?,
-        crate::SampleWidth::One,
-        ByteOrder::Little,
-    );
+    let simd = crate::rows::SimdToken::detect();
     for y in 0..h {
         let row = &mut raw[y * row_bytes..(y + 1) * row_bytes];
-        p2_codec.decode_row_in_place(row)?;
+        crate::predictor3::prefix_sum_bytes(row, bands, simd);
         let row_off = y * w;
         for x in 0..w {
             let base = x * bands;
