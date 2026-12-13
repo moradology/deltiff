@@ -494,6 +494,7 @@ mod simd_f32 {
 #[cfg(all(
     target_arch = "aarch64",
     target_feature = "neon",
+    target_endian = "little",
     not(deltiff_force_scalar)
 ))]
 #[allow(unsafe_op_in_unsafe_fn, clippy::undocumented_unsafe_blocks)]
@@ -662,6 +663,7 @@ pub fn copy_f32_le_with_stats(
     #[cfg(all(
         target_arch = "aarch64",
         target_feature = "neon",
+        target_endian = "little",
         not(deltiff_force_scalar)
     ))]
     {
@@ -718,6 +720,7 @@ pub fn decode_f32_predictor2_with_stats(
         #[cfg(all(
             target_arch = "aarch64",
             target_feature = "neon",
+            target_endian = "little",
             not(deltiff_force_scalar)
         ))]
         {
@@ -910,5 +913,58 @@ mod neon_gate_tests {
         assert_eq!(st.min, -2.5);
         assert_eq!(st.max, 7.5);
         assert!(dst[2].is_nan() && dst[4].is_nan());
+    }
+}
+
+#[cfg(test)]
+mod multiband_p3_unit_tests {
+    use super::*;
+    use std::vec;
+    use std::vec::Vec;
+
+    #[test]
+    fn multiband_predictor3_stats_runs_in_lib_for_wasm_and_miri() {
+        for bands in [2usize, 3, 4, 5] {
+            let width = 19usize;
+            let height = 2usize;
+            let layout = Layout::new(width, height, bands).unwrap();
+            let row_samples = width * bands;
+            let row_bytes = row_samples * 4;
+            let mut src = vec![0u8; row_bytes * height];
+            let mut expected = vec![vec![0.0f32; width * height]; bands];
+            for y in 0..height {
+                let mut shuffled = vec![0u8; row_bytes];
+                for x in 0..width {
+                    for (b, exp_band) in expected.iter_mut().enumerate() {
+                        let v = ((y * 100 + x * 3 + b) as f32) * 0.25 - 2.0;
+                        exp_band[y * width + x] = v;
+                        let be = v.to_be_bytes();
+                        let s = x * bands + b;
+                        for plane in 0..4 {
+                            shuffled[plane * row_samples + s] = be[plane];
+                        }
+                    }
+                }
+                let dst_row = &mut src[y * row_bytes..(y + 1) * row_bytes];
+                for i in 0..row_bytes {
+                    dst_row[i] = if i < bands {
+                        shuffled[i]
+                    } else {
+                        shuffled[i].wrapping_sub(shuffled[i - bands])
+                    };
+                }
+            }
+            let mut out = vec![vec![0.0f32; width * height]; bands];
+            let mut refs: Vec<&mut [f32]> = out.iter_mut().map(|v| v.as_mut_slice()).collect();
+            let mut stats = vec![F32Stats::EMPTY; bands];
+            decode_f32_predictor3_to_planar_with_stats(
+                &mut src, layout, None, &mut refs, &mut stats,
+            )
+            .unwrap();
+            for b in 0..bands {
+                assert_eq!(out[b], expected[b], "bands={bands} b={b}");
+                assert!(stats[b].any_valid && !stats[b].any_nodata);
+            }
+        }
     }
 }
