@@ -491,7 +491,11 @@ mod simd_f32 {
     }
 }
 
-#[cfg(all(target_arch = "aarch64", not(deltiff_force_scalar)))]
+#[cfg(all(
+    target_arch = "aarch64",
+    target_feature = "neon",
+    not(deltiff_force_scalar)
+))]
 #[allow(unsafe_op_in_unsafe_fn, clippy::undocumented_unsafe_blocks)]
 mod simd_f32 {
     use core::arch::aarch64::*;
@@ -655,9 +659,13 @@ pub fn copy_f32_le_with_stats(
         // SAFETY: `has_avx2()` verified AVX2 and `src.len() >= dst.len() * 4`.
         return Ok(unsafe { simd_f32::copy_f32_le_with_stats(src, dst, finite_nodata) });
     }
-    #[cfg(all(target_arch = "aarch64", not(deltiff_force_scalar)))]
+    #[cfg(all(
+        target_arch = "aarch64",
+        target_feature = "neon",
+        not(deltiff_force_scalar)
+    ))]
     {
-        // SAFETY: NEON is mandatory on aarch64 and `src.len() >= dst.len() * 4`.
+        // SAFETY: `target_feature = "neon"` is enabled and `src.len() >= dst.len() * 4`.
         return Ok(unsafe { simd_f32::copy_f32_le_with_stats(src, dst, finite_nodata) });
     }
 
@@ -707,9 +715,13 @@ pub fn decode_f32_predictor2_with_stats(
                 simd_f32::decode_p2_f32_le(src, w, h, &mut dst[..pixels], finite_nodata)
             });
         }
-        #[cfg(all(target_arch = "aarch64", not(deltiff_force_scalar)))]
+        #[cfg(all(
+            target_arch = "aarch64",
+            target_feature = "neon",
+            not(deltiff_force_scalar)
+        ))]
         {
-            // SAFETY: NEON is mandatory on aarch64 and lengths checked above.
+            // SAFETY: `target_feature = "neon"` is enabled and lengths checked above.
             return Ok(unsafe {
                 simd_f32::decode_p2_f32_le(src, w, h, &mut dst[..pixels], finite_nodata)
             });
@@ -844,4 +856,63 @@ pub fn decode_f32_predictor3_to_planar_with_stats(
         }
     }
     Ok(())
+}
+
+#[cfg(all(test, target_arch = "aarch64"))]
+mod neon_gate_tests {
+    use super::*;
+
+    /// AArch64 targets without the `neon` feature (e.g. `aarch64-unknown-none-softfloat`)
+    /// must compile and execute scalar fallbacks for `stats::*` without invoking NEON.
+    #[cfg(not(target_feature = "neon"))]
+    #[test]
+    fn no_neon_feature_uses_scalar_stats_paths() {
+        let vals = [1.0f32, -2.5, -9999.0, 4.25, f32::NAN, 7.5];
+        let mut src = [0u8; 24];
+        for (i, v) in vals.iter().enumerate() {
+            src[i * 4..(i + 1) * 4].copy_from_slice(&v.to_le_bytes());
+        }
+        let mut dst = [0.0f32; 6];
+        let st = copy_f32_le_with_stats(&src, &mut dst, Some(-9999.0)).unwrap();
+        assert!(st.any_valid && st.any_nodata);
+        assert_eq!(st.min, -2.5);
+        assert_eq!(st.max, 7.5);
+        assert!(dst[2].is_nan() && dst[4].is_nan());
+
+        // Predictor 2 delta-encoded stream for `[1.0, 2.0, 3.0, 4.0, 5.0]`
+        let raw = [1.0f32, 2.0, 3.0, 4.0, 5.0];
+        let mut p2_src = [0u8; 20];
+        let mut prev = 0u32;
+        for (i, &v) in raw.iter().enumerate() {
+            let bits = v.to_bits();
+            let delta = bits.wrapping_sub(prev);
+            prev = bits;
+            p2_src[i * 4..(i + 1) * 4].copy_from_slice(&delta.to_le_bytes());
+        }
+        let mut p2_dst = [0.0f32; 5];
+        let layout = Layout::new(5, 1, 1).unwrap();
+        let st2 =
+            decode_f32_predictor2_with_stats(&p2_src, layout, ByteOrder::Little, None, &mut p2_dst)
+                .unwrap();
+        assert_eq!(p2_dst, raw);
+        assert!(st2.any_valid && !st2.any_nodata);
+        assert_eq!(st2.min, 1.0);
+        assert_eq!(st2.max, 5.0);
+    }
+
+    #[cfg(target_feature = "neon")]
+    #[test]
+    fn neon_feature_stats_match_expected_results() {
+        let vals = [1.0f32, -2.5, -9999.0, 4.25, f32::NAN, 7.5];
+        let mut src = [0u8; 24];
+        for (i, v) in vals.iter().enumerate() {
+            src[i * 4..(i + 1) * 4].copy_from_slice(&v.to_le_bytes());
+        }
+        let mut dst = [0.0f32; 6];
+        let st = copy_f32_le_with_stats(&src, &mut dst, Some(-9999.0)).unwrap();
+        assert!(st.any_valid && st.any_nodata);
+        assert_eq!(st.min, -2.5);
+        assert_eq!(st.max, 7.5);
+        assert!(dst[2].is_nan() && dst[4].is_nan());
+    }
 }
