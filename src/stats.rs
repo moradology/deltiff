@@ -821,10 +821,12 @@ pub fn decode_f32_predictor3_to_planar_with_stats(
             got: dst_bands.len().min(stats.len()),
         });
     }
-    for b in 0..bands {
-        validate_dst_len(dst_bands[b].len(), pixels)?;
-        stats[b] = F32Stats::EMPTY;
+    // Validate every band before touching any caller-owned output: an error must leave
+    // `raw`, `dst_bands` and `stats` unmodified.
+    for dst in &dst_bands[..bands] {
+        validate_dst_len(dst.len(), pixels)?;
     }
+    stats[..bands].fill(F32Stats::EMPTY);
     let finite_nodata = nodata.filter(|v| !v.is_nan());
     if pixels == 0 {
         return Ok(());
