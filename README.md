@@ -1,5 +1,7 @@
 # `deltiff`
 
+The TIFF predictors `tiff` keeps private, including Predictor 3 encoding it doesn't support. Zero allocations, AVX2/NEON/wasm128.
+
 SIMD-accelerated TIFF Predictor 2 (horizontal differencing), Predictor 3 (floating-point byte-plane differencing), and 2/4/8-byte plane shuffle/unshuffle, plus optional fused `f32` nodata normalization and min/max statistics during decode. The API is buffer-in / buffer-out with no I/O and no codecs. The crate has zero dependencies, runs on `no_std` without an allocator, and every SIMD kernel has a bit-identical scalar fallback.
 
 Extracted from [cogzilla](https://github.com/moradology/cogzilla).
@@ -7,40 +9,27 @@ Extracted from [cogzilla](https://github.com/moradology/cogzilla).
 ## Example
 
 ```rust
-use deltiff::{ByteOrder, FloatWidth, Layout, SampleWidth, predictor2, predictor3, shuffle};
+use deltiff::{ByteOrder, Layout, SampleWidth, predictor2, predictor3};
 
 fn main() -> Result<(), deltiff::Error> {
     // Predictor 2: undo horizontal differencing in place on a 4x1 RGB u8 tile.
-    let layout = Layout::new(4, 1, 3)?;
-    let mut rgb = vec![10u8, 20, 30, 1, 1, 1, 1, 1, 1, 1, 1, 1];
-    predictor2::decode_in_place(&mut rgb, layout, SampleWidth::One, ByteOrder::Little)?;
+    let mut rgb = [10u8, 20, 30, 1, 1, 1, 1, 1, 1, 1, 1, 1];
+    predictor2::decode_in_place(&mut rgb, Layout::new(4, 1, 3)?, SampleWidth::One, ByteOrder::Little)?;
     assert_eq!(rgb, [10, 20, 30, 11, 21, 31, 12, 22, 32, 13, 23, 33]);
 
-    // Predictor 3: band-planar f32 tile <-> predictor-encoded bytes, with one scanline of
-    // caller-owned scratch (reusable across tiles).
-    let layout = Layout::planar(4, 2)?;
-    let pixels: Vec<f32> = (0..8).map(|i| i as f32 * 0.25).collect();
-    let mut scratch = vec![0u8; predictor3::scratch_len(layout, FloatWidth::F32)];
-    let mut tile = vec![0u8; layout.float_byte_len(FloatWidth::F32)];
-    predictor3::encode_from_planar(&pixels, layout, &mut tile, &mut scratch)?;
+    // Predictor 3: decode an f32 tile to band-planar values, using the tile buffer as
+    // working space (no scratch allocation). binary32 [1.0, 2.0] encoded:
+    let layout = Layout::planar(2, 1)?;
+    let mut tile = [0x3F, 0x01, 0x40, 0x80, 0x00, 0x00, 0x00, 0x00];
+    let mut out = [0f32; 2];
+    predictor3::decode_to_planar_in_place(&mut tile, layout, &mut out)?;
+    assert_eq!(out, [1.0, 2.0]);
 
-    let mut decoded = vec![0f32; 8];
-    predictor3::decode_to_planar(&tile, layout, &mut decoded, &mut scratch)?;
-    assert_eq!(decoded, pixels);
-
-    // Shuffle: flat-buffer (or split-plane) byte-plane split and merge.
-    let mut shuffled = [0u8; 8];
-    shuffle::shuffle_bytes(&tile[..8], &mut shuffled, 4)?;
-    let mut back = [0u8; 8];
-    shuffle::unshuffle_bytes(&shuffled, &mut back, 4)?;
-    assert_eq!(back, tile[..8]);
-
-    // Fused stats: copy little-endian f32 samples, mapping nodata (-9999) and NaN to NaN.
-    let raw: Vec<u8> = [1.5f32, -9999.0, 3.0].iter().flat_map(|v| v.to_le_bytes()).collect();
-    let mut out = [0f32; 3];
-    let st = deltiff::stats::copy_f32_le_with_stats(&raw, &mut out, Some(-9999.0))?;
-    assert!(st.any_valid && st.any_nodata && out[1].is_nan());
-    assert_eq!((st.min, st.max), (1.5, 3.0));
+    // Streaming: decode one row at a time with a hoisted codec.
+    let codec = predictor2::RowCodec::new(Layout::row(4, 1)?, SampleWidth::One, ByteOrder::Little);
+    let mut row = [1u8, 1, 1, 1];
+    codec.decode_row_in_place(&mut row)?;
+    assert_eq!(row, [1, 2, 3, 4]);
     Ok(())
 }
 ```
@@ -84,24 +73,16 @@ fn main() -> Result<(), deltiff::Error> {
 
 * `std` (default): runtime AVX2 detection on x86_64. With `default-features = false` the crate is `#![no_std]` and needs no allocator; AVX2 is then used only if the build enables `-C target-feature=+avx2`. NEON (aarch64) and `simd128` (wasm32) are selected at compile time either way.
 * MSRV: Rust 1.88, checked in CI.
-* `unsafe` is confined to the SIMD kernels, which use unaligned loads and stores. The public API is entirely safe. Every `unsafe` block carries a `// SAFETY:` comment, enforced by `clippy::undocumented_unsafe_blocks`.
+* `unsafe` is confined to the SIMD kernels (including those in `stats`), which use unaligned loads and stores. The public API is entirely safe. `clippy::undocumented_unsafe_blocks` is set to `deny` in `Cargo.toml`, so each `unsafe` block is expected to carry a `// SAFETY:` comment; this is checked by clippy in CI rather than guaranteed by the type system.
 
 ## What this is not
 
-No TIFF container parser, no DEFLATE/ZSTD compression, no sub-byte unpacking, and no complex-float types. Fused statistics cover `f32` only.
+No TIFF container parser, no DEFLATE/ZSTD compression, no sub-byte unpacking, and no complex-float types. Fused statistics (the public `stats` module) cover `f32` only.
+
+## Releasing
+
+See [RELEASING.md](RELEASING.md).
 
 ## License
 
 [MIT](LICENSE)
-
-## Release verification
-
-Run the [oracle workflow](https://github.com/moradology/deltiff/actions/workflows/oracle.yml)
-manually on the candidate revision before tagging. Require a successful
-**Verify release candidate** job on that same commit and its `v*` tag before
-publishing. The job requires the independent comparison to pass and runs
-`cargo publish --dry-run`. It does not publish.
-
-Keep reference versions pinned and inputs reproducible. When updating a
-reference, review fixture differences and document any tolerance or intentional
-deviation alongside the comparison.
