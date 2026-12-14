@@ -13,11 +13,16 @@ env:
   CARGO_TERM_COLOR: always
   RUST_MIN_STACK: 8388608
 
+permissions:
+  contents: read
+
 jobs:
   libtiff:
-    runs-on: thales
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Read pinned libtiff version
@@ -43,16 +48,16 @@ jobs:
           make -j"$(nproc)"
           make install
       - name: Install zlib headers
-        run: sudo apt-get install -y zlib1g-dev
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y zlib1g-dev pkg-config
       - name: Differential oracle
         run: LIBTIFF_PREFIX="$HOME/libtiff" oracle/run.sh
   release-check:
     name: Verify release candidate
     needs: libtiff
     if: always() && (github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v'))
-    runs-on: thales
-    permissions:
-      contents: read
+    runs-on: ubuntu-24.04
     steps:
       - name: Require a successful differential oracle on this revision
         env:
