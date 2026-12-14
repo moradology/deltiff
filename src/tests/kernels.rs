@@ -512,3 +512,43 @@ fn unshuffle_f32_stride4_u16_f64_and_shuffle2_8_simd_match_scalar() {
         assert_eq!(s8, c8, "shuffle8 w={w}");
     }
 }
+
+fn check_words_parity<T: Word<B>, const B: usize>() {
+    for stride in 1usize..=6 {
+        for words in [
+            0usize, 1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 13, 16, 17, 31, 33, 100, 257,
+        ] {
+            // Extra trailing bytes (not a whole word) must be left untouched.
+            for extra in [0usize, B - 1] {
+                for p in 0..4u8 {
+                    for bo in [ByteOrder::Little, ByteOrder::Big] {
+                        let orig = pattern(words * B + extra, p);
+                        let mut fast = orig.clone();
+                        let mut reference = orig.clone();
+                        prefix_sum_words::<T, B>(&mut fast, stride, bo);
+                        prefix_sum_words_generic::<T, B>(&mut reference, stride, bo);
+                        assert_eq!(
+                            fast, reference,
+                            "B={B} stride={stride} words={words} extra={extra} p={p} bo={bo:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn prefix_sum_words_const_stride_matches_reference_u16() {
+    check_words_parity::<u16, 2>();
+}
+
+#[test]
+fn prefix_sum_words_const_stride_matches_reference_u32() {
+    check_words_parity::<u32, 4>();
+}
+
+#[test]
+fn prefix_sum_words_const_stride_matches_reference_u64() {
+    check_words_parity::<u64, 8>();
+}

@@ -596,9 +596,52 @@ pub(crate) fn diff_words<T: Word<B>, const B: usize>(row: &mut [u8], stride: usi
     }
 }
 
+/// Const-stride prefix sum keeping the `N` running per-channel sums in registers.
+///
+/// Trailing samples (when the word count is not a multiple of `N`) continue the first
+/// `remainder` running sums, matching `row[i] += row[i - N]` exactly.
+#[inline(always)]
+fn prefix_sum_words_const<T: Word<B>, const B: usize, const N: usize>(
+    row: &mut [u8],
+    bo: ByteOrder,
+) {
+    let (chunks, _) = row.as_chunks_mut::<B>();
+    let zero = T::load([0u8; B], bo);
+    let mut acc = [zero; N];
+    let (groups, rest) = chunks.as_chunks_mut::<N>();
+    for group in groups {
+        for (slot, word) in acc.iter_mut().zip(group.iter_mut()) {
+            *slot = slot.wadd(T::load(*word, bo));
+            *word = slot.store(bo);
+        }
+    }
+    for (slot, word) in acc.iter_mut().zip(rest.iter_mut()) {
+        *slot = slot.wadd(T::load(*word, bo));
+        *word = slot.store(bo);
+    }
+}
+
 /// Scalar inverse differencing (prefix sum) `row[i] += row[i - stride]` over `B`-byte words.
+///
+/// Strides 1-4 use const-stride loops with register-resident running sums.
 #[inline(always)]
 pub(crate) fn prefix_sum_words<T: Word<B>, const B: usize>(
+    row: &mut [u8],
+    stride: usize,
+    bo: ByteOrder,
+) {
+    match stride {
+        1 => prefix_sum_words_const::<T, B, 1>(row, bo),
+        2 => prefix_sum_words_const::<T, B, 2>(row, bo),
+        3 => prefix_sum_words_const::<T, B, 3>(row, bo),
+        4 => prefix_sum_words_const::<T, B, 4>(row, bo),
+        _ => prefix_sum_words_generic::<T, B>(row, stride, bo),
+    }
+}
+
+/// Reference scalar prefix sum for arbitrary strides.
+#[inline(always)]
+pub(crate) fn prefix_sum_words_generic<T: Word<B>, const B: usize>(
     row: &mut [u8],
     stride: usize,
     bo: ByteOrder,
