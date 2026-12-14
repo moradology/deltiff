@@ -12,11 +12,22 @@ use crate::{ByteOrder, SampleWidth};
 /// On `x86_64`, caller must verify `is_x86_feature_detected!("avx2")`. On `aarch64`, NEON is
 /// mandatory.
 #[cfg(any(
-    all(target_arch = "aarch64", target_feature = "neon"),
+    all(
+        target_arch = "aarch64",
+        target_feature = "neon",
+        target_endian = "little"
+    ),
     target_arch = "x86_64"
 ))]
 #[cfg_attr(target_arch = "x86_64", target_feature(enable = "avx2"))]
-#[cfg_attr(all(target_arch = "aarch64", target_feature = "neon"), inline(always))]
+#[cfg_attr(
+    all(
+        target_arch = "aarch64",
+        target_feature = "neon",
+        target_endian = "little"
+    ),
+    inline(always)
+)]
 unsafe fn diff_stride1_simd<const ELEM_BYTES: usize>(row: &mut [u8]) {
     use crate::simd::ops;
     let byte_len = (row.len() / ELEM_BYTES) * ELEM_BYTES;
@@ -87,7 +98,11 @@ unsafe fn diff_stride1_simd<const ELEM_BYTES: usize>(row: &mut [u8]) {
 ///
 /// # Safety
 /// Must be called on an `aarch64` target (NEON is mandatory).
-#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+#[cfg(all(
+    target_arch = "aarch64",
+    target_feature = "neon",
+    target_endian = "little"
+))]
 #[inline(always)]
 unsafe fn diff_u8_stride3_neon(row: &mut [u8]) {
     use core::arch::aarch64::*;
@@ -189,11 +204,22 @@ unsafe fn diff_u8_stride3_avx2(row: &mut [u8]) {
 /// On `x86_64`, caller must verify `is_x86_feature_detected!("avx2")`. On `aarch64`, NEON is
 /// mandatory.
 #[cfg(any(
-    all(target_arch = "aarch64", target_feature = "neon"),
+    all(
+        target_arch = "aarch64",
+        target_feature = "neon",
+        target_endian = "little"
+    ),
     target_arch = "x86_64"
 ))]
 #[cfg_attr(target_arch = "x86_64", target_feature(enable = "avx2"))]
-#[cfg_attr(all(target_arch = "aarch64", target_feature = "neon"), inline(always))]
+#[cfg_attr(
+    all(
+        target_arch = "aarch64",
+        target_feature = "neon",
+        target_endian = "little"
+    ),
+    inline(always)
+)]
 unsafe fn diff_u8_stride4_simd(row: &mut [u8]) {
     use crate::simd::ops;
     let len = row.len();
@@ -237,7 +263,11 @@ unsafe fn diff_u8_stride4_simd(row: &mut [u8]) {
 /// # Safety
 /// On `x86_64`, caller must verify `is_x86_feature_detected!("avx2")`.
 #[cfg(any(
-    all(target_arch = "aarch64", target_feature = "neon"),
+    all(
+        target_arch = "aarch64",
+        target_feature = "neon",
+        target_endian = "little"
+    ),
     target_arch = "x86_64",
     all(target_arch = "wasm32", target_feature = "simd128")
 ))]
@@ -272,7 +302,11 @@ pub(crate) unsafe fn prefix_sum_stride1_simd(row: &mut [u8]) {
 /// # Safety
 /// On `x86_64`, caller must verify `is_x86_feature_detected!("avx2")`.
 #[cfg(any(
-    all(target_arch = "aarch64", target_feature = "neon"),
+    all(
+        target_arch = "aarch64",
+        target_feature = "neon",
+        target_endian = "little"
+    ),
     target_arch = "x86_64",
     all(target_arch = "wasm32", target_feature = "simd128")
 ))]
@@ -306,7 +340,11 @@ pub(crate) unsafe fn prefix_sum_stride3_simd(row: &mut [u8]) {
 /// # Safety
 /// On `x86_64`, caller must verify `is_x86_feature_detected!("avx2")`.
 #[cfg(any(
-    all(target_arch = "aarch64", target_feature = "neon"),
+    all(
+        target_arch = "aarch64",
+        target_feature = "neon",
+        target_endian = "little"
+    ),
     target_arch = "x86_64",
     all(target_arch = "wasm32", target_feature = "simd128")
 ))]
@@ -375,7 +413,11 @@ pub(crate) fn diff_bytes_from(src: &[u8], dst: &mut [u8], stride: usize, simd: O
     let head = stride.min(len);
     dst[..head].copy_from_slice(&src[..head]);
     let mut i = head;
-    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    #[cfg(all(
+        target_arch = "aarch64",
+        target_feature = "neon",
+        target_endian = "little"
+    ))]
     if simd.is_some() {
         use core::arch::aarch64::*;
         while i + 16 <= len {
@@ -472,7 +514,11 @@ fn simd_detected() -> bool {
 
 #[cfg(all(
     any(
-        all(target_arch = "aarch64", target_feature = "neon"),
+        all(
+            target_arch = "aarch64",
+            target_feature = "neon",
+            target_endian = "little"
+        ),
         all(target_arch = "wasm32", target_feature = "simd128")
     ),
     not(deltiff_force_scalar)
@@ -485,7 +531,11 @@ fn simd_detected() -> bool {
 #[cfg(any(
     deltiff_force_scalar,
     not(any(
-        all(target_arch = "aarch64", target_feature = "neon"),
+        all(
+            target_arch = "aarch64",
+            target_feature = "neon",
+            target_endian = "little"
+        ),
         target_arch = "x86_64",
         all(target_arch = "wasm32", target_feature = "simd128")
     ))
@@ -570,7 +620,11 @@ pub(crate) fn prefix_sum_words<T: Word<B>, const B: usize>(
 /// # Safety
 /// On `x86_64`, caller must verify `is_x86_feature_detected!("avx2")`.
 #[cfg(any(
-    all(target_arch = "aarch64", target_feature = "neon"),
+    all(
+        target_arch = "aarch64",
+        target_feature = "neon",
+        target_endian = "little"
+    ),
     target_arch = "x86_64",
     all(target_arch = "wasm32", target_feature = "simd128")
 ))]
@@ -606,7 +660,11 @@ unsafe fn prefix_sum_u16_le_simd(row: &mut [u8]) {
 /// # Safety
 /// On `x86_64`, caller must verify `is_x86_feature_detected!("avx2")`.
 #[cfg(any(
-    all(target_arch = "aarch64", target_feature = "neon"),
+    all(
+        target_arch = "aarch64",
+        target_feature = "neon",
+        target_endian = "little"
+    ),
     target_arch = "x86_64",
     all(target_arch = "wasm32", target_feature = "simd128")
 ))]
@@ -644,7 +702,11 @@ unsafe fn prefix_sum_u32_le_simd(row: &mut [u8]) {
 #[inline]
 pub(crate) fn prefix_sum_stride1(row: &mut [u8], simd: Option<SimdToken>) {
     #[cfg(any(
-        all(target_arch = "aarch64", target_feature = "neon"),
+        all(
+            target_arch = "aarch64",
+            target_feature = "neon",
+            target_endian = "little"
+        ),
         target_arch = "x86_64",
         all(target_arch = "wasm32", target_feature = "simd128")
     ))]
@@ -661,7 +723,11 @@ pub(crate) fn prefix_sum_stride1(row: &mut [u8], simd: Option<SimdToken>) {
 #[inline]
 pub(crate) fn prefix_sum_stride3(row: &mut [u8], simd: Option<SimdToken>) {
     #[cfg(any(
-        all(target_arch = "aarch64", target_feature = "neon"),
+        all(
+            target_arch = "aarch64",
+            target_feature = "neon",
+            target_endian = "little"
+        ),
         target_arch = "x86_64",
         all(target_arch = "wasm32", target_feature = "simd128")
     ))]
@@ -677,7 +743,11 @@ pub(crate) fn prefix_sum_stride3(row: &mut [u8], simd: Option<SimdToken>) {
 #[inline]
 pub(crate) fn prefix_sum_stride4(row: &mut [u8], simd: Option<SimdToken>) {
     #[cfg(any(
-        all(target_arch = "aarch64", target_feature = "neon"),
+        all(
+            target_arch = "aarch64",
+            target_feature = "neon",
+            target_endian = "little"
+        ),
         target_arch = "x86_64",
         all(target_arch = "wasm32", target_feature = "simd128")
     ))]
@@ -700,7 +770,11 @@ pub(crate) fn decode_row_p2(
 ) {
     #[cfg_attr(
         not(any(
-            all(target_arch = "aarch64", target_feature = "neon"),
+            all(
+                target_arch = "aarch64",
+                target_feature = "neon",
+                target_endian = "little"
+            ),
             target_arch = "x86_64",
             all(target_arch = "wasm32", target_feature = "simd128")
         )),
@@ -716,7 +790,11 @@ pub(crate) fn decode_row_p2(
         },
         SampleWidth::Two => {
             #[cfg(any(
-                all(target_arch = "aarch64", target_feature = "neon"),
+                all(
+                    target_arch = "aarch64",
+                    target_feature = "neon",
+                    target_endian = "little"
+                ),
                 target_arch = "x86_64",
                 all(target_arch = "wasm32", target_feature = "simd128")
             ))]
@@ -729,7 +807,11 @@ pub(crate) fn decode_row_p2(
         }
         SampleWidth::Four => {
             #[cfg(any(
-                all(target_arch = "aarch64", target_feature = "neon"),
+                all(
+                    target_arch = "aarch64",
+                    target_feature = "neon",
+                    target_endian = "little"
+                ),
                 target_arch = "x86_64",
                 all(target_arch = "wasm32", target_feature = "simd128")
             ))]
@@ -752,7 +834,11 @@ pub(crate) fn decode_row_p2(
 fn diff_stride1_dispatch<T: Word<B>, const B: usize>(row: &mut [u8], simd: Option<SimdToken>) {
     const { assert!(B == 1 || B == 2 || B == 4 || B == 8) };
     #[cfg(any(
-        all(target_arch = "aarch64", target_feature = "neon"),
+        all(
+            target_arch = "aarch64",
+            target_feature = "neon",
+            target_endian = "little"
+        ),
         target_arch = "x86_64"
     ))]
     if let Some(_simd) = simd {
@@ -776,7 +862,11 @@ pub(crate) fn encode_row_p2(
     match (bps, spp) {
         (SampleWidth::One, 1) => diff_stride1_dispatch::<u8, 1>(row, simd),
         (SampleWidth::One, 3) => {
-            #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+            #[cfg(all(
+                target_arch = "aarch64",
+                target_feature = "neon",
+                target_endian = "little"
+            ))]
             if let Some(_simd) = simd {
                 // SAFETY: NEON is mandatory on `aarch64`.
                 unsafe { diff_u8_stride3_neon(row) };
@@ -792,7 +882,11 @@ pub(crate) fn encode_row_p2(
         }
         (SampleWidth::One, 4) => {
             #[cfg(any(
-                all(target_arch = "aarch64", target_feature = "neon"),
+                all(
+                    target_arch = "aarch64",
+                    target_feature = "neon",
+                    target_endian = "little"
+                ),
                 target_arch = "x86_64"
             ))]
             if let Some(_simd) = simd {
@@ -826,7 +920,11 @@ pub(crate) fn encode_row_p2(
 /// # Safety
 /// On `x86_64`, caller must verify AVX2. `p0..p3` must each have `>= dst.len()` bytes.
 #[cfg(any(
-    all(target_arch = "aarch64", target_feature = "neon"),
+    all(
+        target_arch = "aarch64",
+        target_feature = "neon",
+        target_endian = "little"
+    ),
     target_arch = "x86_64",
     all(target_arch = "wasm32", target_feature = "simd128")
 ))]
@@ -868,7 +966,11 @@ pub(crate) fn unshuffle_row_f32_stride1(
     #[allow(unused_mut)]
     let mut i = 0usize;
     #[cfg(any(
-        all(target_arch = "aarch64", target_feature = "neon"),
+        all(
+            target_arch = "aarch64",
+            target_feature = "neon",
+            target_endian = "little"
+        ),
         target_arch = "x86_64",
         all(target_arch = "wasm32", target_feature = "simd128")
     ))]
@@ -890,7 +992,11 @@ pub(crate) fn unshuffle_row_f32_stride1(
 /// On `x86_64`, caller must verify AVX2. `p0..p3` must each have `>= dst0.len() * 3` bytes and
 /// `dst1`/`dst2` must be at least `dst0.len()` long.
 #[cfg(any(
-    all(target_arch = "aarch64", target_feature = "neon"),
+    all(
+        target_arch = "aarch64",
+        target_feature = "neon",
+        target_endian = "little"
+    ),
     target_arch = "x86_64"
 ))]
 #[cfg_attr(target_arch = "x86_64", target_feature(enable = "avx2"))]
@@ -939,7 +1045,11 @@ pub(crate) fn unshuffle_row_f32_stride3(
     #[allow(unused_mut)]
     let mut x = 0usize;
     #[cfg(any(
-        all(target_arch = "aarch64", target_feature = "neon"),
+        all(
+            target_arch = "aarch64",
+            target_feature = "neon",
+            target_endian = "little"
+        ),
         target_arch = "x86_64"
     ))]
     if let Some(_simd) = simd {
@@ -962,7 +1072,11 @@ pub(crate) fn unshuffle_row_f32_stride3(
 /// # Safety
 /// `p0..p3` must each have `>= dst[0].len() * 4` bytes and `dst[1..4]` must be at least
 /// `dst[0].len()` long.
-#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+#[cfg(all(
+    target_arch = "aarch64",
+    target_feature = "neon",
+    target_endian = "little"
+))]
 #[inline(always)]
 unsafe fn unshuffle_f32_stride4_simd(planes: [&[u8]; 4], dst: [&mut [f32]; 4]) -> usize {
     use crate::simd::decode;
@@ -1008,7 +1122,11 @@ pub(crate) fn unshuffle_row_f32_stride4(
     assert!(p0.len() >= w * 4 && p1.len() >= w * 4 && p2.len() >= w * 4 && p3.len() >= w * 4);
     #[allow(unused_mut)]
     let mut x = 0usize;
-    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    #[cfg(all(
+        target_arch = "aarch64",
+        target_feature = "neon",
+        target_endian = "little"
+    ))]
     if let Some(_simd) = simd {
         // SAFETY: the `SimdToken` proves NEON availability; lengths asserted above.
         x = unsafe {
@@ -1031,7 +1149,11 @@ pub(crate) fn unshuffle_row_f32_stride4(
 /// # Safety
 /// On `x86_64`, caller must verify AVX2. `p0`, `p1` must each have `>= dst.len()` bytes.
 #[cfg(any(
-    all(target_arch = "aarch64", target_feature = "neon"),
+    all(
+        target_arch = "aarch64",
+        target_feature = "neon",
+        target_endian = "little"
+    ),
     target_arch = "x86_64",
     all(target_arch = "wasm32", target_feature = "simd128")
 ))]
@@ -1068,7 +1190,11 @@ pub(crate) fn unshuffle_row_u16_stride1(
     #[allow(unused_mut)]
     let mut i = 0usize;
     #[cfg(any(
-        all(target_arch = "aarch64", target_feature = "neon"),
+        all(
+            target_arch = "aarch64",
+            target_feature = "neon",
+            target_endian = "little"
+        ),
         target_arch = "x86_64",
         all(target_arch = "wasm32", target_feature = "simd128")
     ))]
@@ -1088,7 +1214,11 @@ pub(crate) fn unshuffle_row_u16_stride1(
 /// # Safety
 /// On `x86_64`, caller must verify AVX2. Each plane in `planes` must have `>= dst.len()` bytes.
 #[cfg(any(
-    all(target_arch = "aarch64", target_feature = "neon"),
+    all(
+        target_arch = "aarch64",
+        target_feature = "neon",
+        target_endian = "little"
+    ),
     target_arch = "x86_64",
     all(target_arch = "wasm32", target_feature = "simd128")
 ))]
@@ -1134,7 +1264,11 @@ pub(crate) fn unshuffle_row_f64_stride1(
     #[allow(unused_mut)]
     let mut i = 0usize;
     #[cfg(any(
-        all(target_arch = "aarch64", target_feature = "neon"),
+        all(
+            target_arch = "aarch64",
+            target_feature = "neon",
+            target_endian = "little"
+        ),
         target_arch = "x86_64",
         all(target_arch = "wasm32", target_feature = "simd128")
     ))]
@@ -1217,7 +1351,11 @@ unsafe fn shuffle4_msb_first_simd(src: &[u8], out: [*mut u8; 4], n: usize) -> us
 ///
 /// # Safety
 /// `src.len() >= n * 4` and each `out[k]` points to `>= n` writable bytes.
-#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+#[cfg(all(
+    target_arch = "aarch64",
+    target_feature = "neon",
+    target_endian = "little"
+))]
 unsafe fn shuffle4_msb_first_simd(src: &[u8], out: [*mut u8; 4], n: usize) -> usize {
     use core::arch::aarch64::*;
     let sp = src.as_ptr();
@@ -1251,7 +1389,11 @@ pub(crate) fn shuffle4_msb_first(src: &[u8], out: [&mut [u8]; 4], simd: Option<S
     #[allow(unused_mut)]
     let mut i = 0usize;
     #[cfg(any(
-        all(target_arch = "aarch64", target_feature = "neon"),
+        all(
+            target_arch = "aarch64",
+            target_feature = "neon",
+            target_endian = "little"
+        ),
         target_arch = "x86_64"
     ))]
     if let Some(_simd) = simd {
@@ -1283,7 +1425,11 @@ pub(crate) fn shuffle4_msb_first(src: &[u8], out: [&mut [u8]; 4], simd: Option<S
 ///
 /// # Safety
 /// `src.len() >= n * 2` and each `out[k]` points to `>= n` writable bytes.
-#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+#[cfg(all(
+    target_arch = "aarch64",
+    target_feature = "neon",
+    target_endian = "little"
+))]
 unsafe fn shuffle2_msb_first_simd(src: &[u8], out: [*mut u8; 2], n: usize) -> usize {
     use core::arch::aarch64::*;
     let sp = src.as_ptr();
@@ -1307,7 +1453,11 @@ pub(crate) fn shuffle2_msb_first(src: &[u8], out: [&mut [u8]; 2], simd: Option<S
     let n = (src.len() / 2).min(o0.len()).min(o1.len());
     #[allow(unused_mut)]
     let mut i = 0usize;
-    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    #[cfg(all(
+        target_arch = "aarch64",
+        target_feature = "neon",
+        target_endian = "little"
+    ))]
     if let Some(_simd) = simd {
         // SAFETY: the `SimdToken` proves NEON; `n` bounds `src` and both planes.
         i = unsafe { shuffle2_msb_first_simd(src, [o0.as_mut_ptr(), o1.as_mut_ptr()], n) };
@@ -1325,7 +1475,11 @@ pub(crate) fn shuffle2_msb_first(src: &[u8], out: [&mut [u8]; 2], simd: Option<S
 ///
 /// # Safety
 /// `src.len() >= n * 8` and each `out[k]` points to `>= n` writable bytes.
-#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+#[cfg(all(
+    target_arch = "aarch64",
+    target_feature = "neon",
+    target_endian = "little"
+))]
 unsafe fn shuffle8_msb_first_simd(src: &[u8], out: [*mut u8; 8], n: usize) -> usize {
     use core::arch::aarch64::*;
     let sp = src.as_ptr();
@@ -1364,7 +1518,11 @@ pub(crate) fn shuffle8_msb_first(src: &[u8], out: [&mut [u8]; 8], simd: Option<S
         .min(o7.len());
     #[allow(unused_mut)]
     let mut i = 0usize;
-    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    #[cfg(all(
+        target_arch = "aarch64",
+        target_feature = "neon",
+        target_endian = "little"
+    ))]
     if let Some(_simd) = simd {
         // SAFETY: the `SimdToken` proves NEON; `n` bounds `src` and every plane (each pointer is
         // derived from a disjoint `&mut [u8]` slice via `as_mut_ptr`).
@@ -1402,15 +1560,22 @@ pub(crate) fn shuffle8_msb_first(src: &[u8], out: [&mut [u8]; 8], simd: Option<S
 
 #[cfg(test)]
 mod neon_gate_tests {
-    /// AArch64 targets without the `neon` feature (e.g. `aarch64-unknown-none-softfloat`)
+    /// AArch64 targets without the `neon` feature (e.g. `aarch64-unknown-none-softfloat`) or big-endian
     /// must never dispatch to NEON kernels.
-    #[cfg(all(target_arch = "aarch64", not(target_feature = "neon")))]
+    #[cfg(all(
+        target_arch = "aarch64",
+        not(all(target_feature = "neon", target_endian = "little"))
+    ))]
     #[test]
     fn no_neon_feature_means_scalar_dispatch() {
         assert!(!super::SimdToken::detect().is_some());
     }
 
-    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    #[cfg(all(
+        target_arch = "aarch64",
+        target_feature = "neon",
+        target_endian = "little"
+    ))]
     #[test]
     fn neon_feature_enables_simd_dispatch() {
         assert_eq!(
