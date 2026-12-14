@@ -73,7 +73,7 @@ fn main() -> Result<(), deltiff::Error> {
 
 * `std` (default): runtime AVX2 detection on x86_64. With `default-features = false` the crate is `#![no_std]` and needs no allocator; AVX2 is then used only if the build enables `-C target-feature=+avx2`. NEON (aarch64) and `simd128` (wasm32) are selected at compile time either way.
 * MSRV: Rust 1.88, checked in CI.
-* `unsafe` is confined to the SIMD kernels (including those in `stats`), which use unaligned loads and stores. The public API is entirely safe. `clippy::undocumented_unsafe_blocks` is set to `deny` in `Cargo.toml`, so each `unsafe` block is expected to carry a `// SAFETY:` comment; this is checked by clippy in CI rather than guaranteed by the type system.
+* `unsafe` is used in two places: the SIMD kernels (in `simd`, `rows`, `shuffle`, and `stats`), which use unaligned loads and stores, and three `core::slice::from_raw_parts` calls in `predictor3` that view `&[f32]`, `&[f64]`, and `&[u16]` sample slices as little-endian bytes on little-endian targets for the zero-copy encode path (std has no safe zero-cost API for this, and the crate has no dependencies). The public API is entirely safe. `clippy::undocumented_unsafe_blocks` is set to `deny` in `Cargo.toml`, so each `unsafe` block is expected to carry a `// SAFETY:` comment; this is checked by clippy in CI rather than guaranteed by the type system.
 
 ## What this is not
 

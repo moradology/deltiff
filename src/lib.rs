@@ -43,7 +43,9 @@
 //!
 //! # Safety
 //!
-//! The vector kernels use `unsafe` intrinsics; every block carries a `// SAFETY:` comment
+//! The vector kernels use `unsafe` intrinsics, and `predictor3` uses three
+//! `slice::from_raw_parts` calls to view `f32`/`f64`/`u16` samples as little-endian bytes on
+//! little-endian targets. Every `unsafe` block carries a `// SAFETY:` comment
 //! (enforced by `clippy::undocumented_unsafe_blocks`), loads and stores are unaligned, and every
 //! kernel is tested bit-for-bit against its scalar counterpart, including misaligned subslices.
 
