@@ -20,6 +20,7 @@ fn has_avx2() -> bool {
 }
 
 /// Per-band validity and finite extrema accumulated during an `f32` decode pass.
+/// When both zero signs occur, minima prefer `-0.0` and maxima prefer `+0.0`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct F32Stats {
     /// `true` if at least one non-nodata, non-NaN sample was observed.
@@ -54,18 +55,23 @@ impl F32Stats {
     }
 
     #[inline(always)]
+    fn merge_extrema(&mut self, min: f32, max: f32) {
+        if min.total_cmp(&self.min).is_lt() {
+            self.min = min;
+        }
+        if max.total_cmp(&self.max).is_gt() {
+            self.max = max;
+        }
+    }
+
+    #[inline(always)]
     fn record_checked(&mut self, v: f32, finite_nodata: Option<f32>) -> f32 {
         if v.is_nan() || finite_nodata == Some(v) {
             self.any_nodata = true;
             f32::NAN
         } else {
             self.any_valid = true;
-            if v < self.min {
-                self.min = v;
-            }
-            if v > self.max {
-                self.max = v;
-            }
+            self.merge_extrema(v, v);
             v
         }
     }
@@ -147,8 +153,12 @@ mod simd_f32 {
         };
         st.v_any_valid = _mm256_or_ps(st.v_any_valid, valid);
         st.v_any_nodata = _mm256_or_ps(st.v_any_nodata, _mm256_andnot_ps(valid, st.all_ones));
-        st.v_min = _mm256_min_ps(st.v_min, _mm256_blendv_ps(st.v_min, fv, valid));
-        st.v_max = _mm256_max_ps(st.v_max, _mm256_blendv_ps(st.v_max, fv, valid));
+        // AVX min/max select the second operand on ties. Combine both orders so
+        // mixed zeros retain the sign bit for min and clear it for max.
+        let mn = _mm256_blendv_ps(st.v_min, fv, valid);
+        let mx = _mm256_blendv_ps(st.v_max, fv, valid);
+        st.v_min = _mm256_or_ps(_mm256_min_ps(st.v_min, mn), _mm256_min_ps(mn, st.v_min));
+        st.v_max = _mm256_and_ps(_mm256_max_ps(st.v_max, mx), _mm256_max_ps(mx, st.v_max));
         _mm256_blendv_ps(st.v_nan, fv, valid)
     }
 
@@ -166,12 +176,7 @@ mod simd_f32 {
                 _mm256_storeu_ps(mx.as_mut_ptr(), st.v_max);
             }
             for k in 0..8 {
-                if mn[k] < out.min {
-                    out.min = mn[k];
-                }
-                if mx[k] > out.max {
-                    out.max = mx[k];
-                }
+                out.merge_extrema(mn[k], mx[k]);
             }
         }
         if _mm256_movemask_ps(st.v_any_nodata) != 0 {
@@ -628,14 +633,7 @@ mod simd_f32 {
     pub(super) fn reduce(st: &State, out: &mut super::F32Stats) {
         if vmaxvq_u32(st.v_any_valid) != 0 {
             out.any_valid = true;
-            let m = vminvq_f32(st.v_min);
-            if m < out.min {
-                out.min = m;
-            }
-            let x = vmaxvq_f32(st.v_max);
-            if x > out.max {
-                out.max = x;
-            }
+            out.merge_extrema(vminvq_f32(st.v_min), vmaxvq_f32(st.v_max));
         }
         if vmaxvq_u32(st.v_any_nodata) != 0 {
             out.any_nodata = true;

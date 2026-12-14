@@ -1197,6 +1197,10 @@ fn ref_encode_chunky<const B: usize>(src: &[u8], l: Layout, order: ByteOrder) ->
             let sample = &row_src[i * B..(i + 1) * B];
             for k in 0..B {
                 planes[k * spr + i] = match order {
+                    ByteOrder::Little if B == 16 => {
+                        let component = &sample[(k / 8) * 8..];
+                        component[7 - k % 8]
+                    }
                     ByteOrder::Little => sample[B - 1 - k],
                     ByteOrder::Big => sample[k],
                 };
@@ -1214,6 +1218,20 @@ fn ref_encode_chunky<const B: usize>(src: &[u8], l: Layout, order: ByteOrder) ->
 }
 
 #[test]
+fn cf64_cross_endian_preserves_real_and_imaginary_components() {
+    let l = lay(1, 1, 1);
+    let le = [1.0f64.to_le_bytes(), 2.0f64.to_le_bytes()].concat();
+    let be = [1.0f64.to_be_bytes(), 2.0f64.to_be_bytes()].concat();
+    let mut buf = le.clone();
+    enc_chunky(&mut buf, l, FloatWidth::CF64, ByteOrder::Little).unwrap();
+    dec_chunky(&mut buf, l, FloatWidth::CF64, ByteOrder::Big).unwrap();
+    assert_eq!(buf, be);
+    enc_chunky(&mut buf, l, FloatWidth::CF64, ByteOrder::Big).unwrap();
+    dec_chunky(&mut buf, l, FloatWidth::CF64, ByteOrder::Little).unwrap();
+    assert_eq!(buf, le);
+}
+
+#[test]
 fn cf64_known_answer_le_and_be_match_reference() {
     let l = lay(2, 1, 1);
     // Two 16-byte CFloat64 samples: (1.0 + 2.0i) and (3.0 - 0.5i) in little-endian bytes.
@@ -1222,7 +1240,7 @@ fn cf64_known_answer_le_and_be_match_reference() {
     orig_le.extend_from_slice(&2.0f64.to_le_bytes());
     orig_le.extend_from_slice(&3.0f64.to_le_bytes());
     orig_le.extend_from_slice(&(-0.5f64).to_le_bytes());
-    let orig_be = swap_elements(&orig_le, 16);
+    let orig_be = swap_elements(&orig_le, 8);
 
     let want = ref_encode_chunky::<16>(&orig_le, l, ByteOrder::Little);
     assert_eq!(want, ref_encode_chunky::<16>(&orig_be, l, ByteOrder::Big));
@@ -1254,7 +1272,7 @@ fn cf64_differential_roundtrip_across_spp_widths_and_byte_orders() {
             assert_eq!(scratch_len(l, FloatWidth::CF64), rb);
 
             let orig_le = bytes(total, (w * 37 + spp * 13 + 7) as u64);
-            let orig_be = swap_elements(&orig_le, 16);
+            let orig_be = swap_elements(&orig_le, 8);
             let want = ref_encode_chunky::<16>(&orig_le, l, ByteOrder::Little);
             assert_eq!(
                 want,

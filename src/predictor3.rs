@@ -436,6 +436,15 @@ fn decode_row_in_place_strided<T: FloatSample>(
     }
 }
 
+// Flip only the low three bits so each f64 reverses without exchanging real and imaginary.
+#[inline]
+fn cf64_byte_index(k: usize, order: ByteOrder) -> usize {
+    match order {
+        ByteOrder::Little => k ^ 7,
+        ByteOrder::Big => k,
+    }
+}
+
 /// Shuffle one chunky row `src_chunky` (in `order`) into MSB-first byte planes in `scratch`.
 #[inline(always)]
 fn shuffle_to_scratch<const B: usize>(
@@ -480,17 +489,8 @@ fn shuffle_to_scratch<const B: usize>(
         }
         16 => {
             for (i, sample) in src_chunky.as_chunks::<16>().0.iter().enumerate() {
-                match order {
-                    ByteOrder::Little => {
-                        for k in 0..16 {
-                            scratch[k * spr + i] = sample[15 - k];
-                        }
-                    }
-                    ByteOrder::Big => {
-                        for k in 0..16 {
-                            scratch[k * spr + i] = sample[k];
-                        }
-                    }
+                for k in 0..16 {
+                    scratch[k * spr + i] = sample[cf64_byte_index(k, order)];
                 }
             }
         }
@@ -564,12 +564,10 @@ fn decode_row_chunky<const B: usize>(
             unshuffle_planes_8(planes, row, simd);
         }
         16 => {
-            let planes: [&[u8]; 16] = match order {
-                ByteOrder::Little => {
-                    core::array::from_fn(|k| &scratch[(15 - k) * spr..(16 - k) * spr])
-                }
-                ByteOrder::Big => core::array::from_fn(|k| &scratch[k * spr..(k + 1) * spr]),
-            };
+            let planes = core::array::from_fn(|k| {
+                let p = cf64_byte_index(k, order);
+                &scratch[p * spr..(p + 1) * spr]
+            });
             unshuffle_planes_16(planes, row);
         }
         _ => unreachable!(),
