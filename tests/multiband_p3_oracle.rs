@@ -110,7 +110,7 @@ fn multiband_predictor3_planar_stats_differential_oracle() {
     let dims = [(1, 1), (3, 2), (7, 5), (17, 4), (33, 3)];
     let nodata_modes = [None, Some(-9999.0_f32), Some(0.0_f32), Some(f32::NAN)];
 
-    for bands in 1..=5usize {
+    for bands in (1..=5usize).chain([8]) {
         for &(w, h) in &dims {
             let layout = Layout::new(w, h, bands).expect("valid chunky layout");
             let pixels = w * h;

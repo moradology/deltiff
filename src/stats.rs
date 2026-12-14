@@ -41,6 +41,18 @@ impl F32Stats {
         max: f32::NEG_INFINITY,
     };
 
+    /// The `(min, max)` of the valid samples, or `None` if no valid sample was observed.
+    ///
+    /// Avoids checking for the `±INFINITY` sentinels of an empty accumulator.
+    #[inline]
+    pub fn range(&self) -> Option<(f32, f32)> {
+        if self.any_valid {
+            Some((self.min, self.max))
+        } else {
+            None
+        }
+    }
+
     #[inline(always)]
     fn record_checked(&mut self, v: f32, finite_nodata: Option<f32>) -> f32 {
         if v.is_nan() || finite_nodata == Some(v) {
@@ -736,7 +748,9 @@ pub fn decode_f32_predictor2_with_stats(
     dst: &mut [f32],
 ) -> Result<F32Stats> {
     if layout.samples_per_pixel() != 1 {
-        return Err(Error::ZeroSamplesPerPixel);
+        return Err(Error::UnsupportedSamplesPerPixel {
+            got: layout.samples_per_pixel(),
+        });
     }
     let pixels = layout
         .width()
@@ -886,17 +900,43 @@ pub fn decode_f32_predictor3_to_planar_with_stats(
         let row = &mut raw[y * row_bytes..(y + 1) * row_bytes];
         crate::predictor3::prefix_sum_bytes(row, bands, simd);
         let row_off = y * w;
-        for x in 0..w {
-            let base = x * bands;
-            for b in 0..bands {
-                let idx = base + b;
-                let v_raw = f32::from_le_bytes([
-                    row[3 * spr + idx],
-                    row[2 * spr + idx],
-                    row[spr + idx],
-                    row[idx],
-                ]);
-                dst_bands[b][row_off + x] = stats[b].record_checked(v_raw, finite_nodata);
+        if bands == 4 {
+            let planes = [
+                &row[..spr],
+                &row[spr..2 * spr],
+                &row[2 * spr..3 * spr],
+                &row[3 * spr..4 * spr],
+            ];
+            let (d0, rest) = dst_bands.split_at_mut(1);
+            let (d1, rest) = rest.split_at_mut(1);
+            let (d2, d3) = rest.split_at_mut(1);
+            crate::rows::unshuffle_row_f32_stride4(
+                planes,
+                [
+                    &mut d0[0][row_off..row_off + w],
+                    &mut d1[0][row_off..row_off + w],
+                    &mut d2[0][row_off..row_off + w],
+                    &mut d3[0][row_off..row_off + w],
+                ],
+                simd,
+            );
+        } else {
+            for (b, dst) in dst_bands[..bands].iter_mut().enumerate() {
+                for (x, out) in dst[row_off..row_off + w].iter_mut().enumerate() {
+                    let idx = x * bands + b;
+                    *out = f32::from_le_bytes([
+                        row[3 * spr + idx],
+                        row[2 * spr + idx],
+                        row[spr + idx],
+                        row[idx],
+                    ]);
+                }
+            }
+        }
+        // Reduce each band's row while it is hot, over contiguous samples.
+        for (dst, st) in dst_bands[..bands].iter_mut().zip(stats.iter_mut()) {
+            for sample in &mut dst[row_off..row_off + w] {
+                *sample = st.record_checked(*sample, finite_nodata);
             }
         }
     }

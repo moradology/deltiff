@@ -72,6 +72,14 @@ pub enum Error {
         /// The unsupported byte width.
         got: usize,
     },
+    /// An entry point that supports only a fixed set of `samples_per_pixel` values (for
+    /// example the single-band
+    /// [`stats::decode_f32_predictor2_with_stats`](crate::stats::decode_f32_predictor2_with_stats))
+    /// was given a layout with an unsupported count.
+    UnsupportedSamplesPerPixel {
+        /// The unsupported `samples_per_pixel`.
+        got: usize,
+    },
 }
 
 impl fmt::Display for Error {
@@ -88,6 +96,9 @@ impl fmt::Display for Error {
             }
             Error::LengthMismatch { expected, got } => {
                 write!(f, "buffer length mismatch: expected {expected}, got {got}")
+            }
+            Error::UnsupportedSamplesPerPixel { got } => {
+                write!(f, "unsupported samples_per_pixel: {got}")
             }
             Error::ZeroElementSize => f.write_str("element size must be at least 1"),
             Error::InvalidSampleWidth { got } => {

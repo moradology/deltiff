@@ -407,6 +407,7 @@ fn errors_display_their_condition_and_hash() {
         Error::ZeroElementSize,
         Error::InvalidSampleWidth { got: 3 },
         Error::InvalidFloatWidth { got: 1 },
+        Error::UnsupportedSamplesPerPixel { got: 3 },
     ];
     let set: HashSet<Error> = errs.into_iter().collect();
     assert_eq!(set.len(), errs.len());
@@ -442,6 +443,7 @@ fn errors_display_their_condition_and_hash() {
         errs[9].to_string(),
         "invalid float width: 1 bytes (expected 2, 4, 8, or 16)"
     );
+    assert_eq!(errs[10].to_string(), "unsupported samples_per_pixel: 3");
 }
 
 /// Issue #1: P2 on byte subslices starting at offsets 0..32 must match the reference (the NEON

@@ -192,3 +192,37 @@ fn multiband_predictor3_stats_accepts_max_width_zero_height_layout() {
     .unwrap();
     assert_eq!(stats, [F32Stats::EMPTY; 2]);
 }
+
+#[test]
+fn predictor2_stats_rejects_multiband_with_unsupported_samples_per_pixel() {
+    for spp in [2usize, 3, 4] {
+        let layout = Layout::new(2, 1, spp).unwrap();
+        let src = vec![0u8; 2 * spp * 4];
+        let mut dst = vec![0.0f32; 2 * spp];
+        let err = stats::decode_f32_predictor2_with_stats(
+            &src,
+            layout,
+            ByteOrder::Little,
+            None,
+            &mut dst,
+        )
+        .unwrap_err();
+        assert_eq!(err, deltiff::Error::UnsupportedSamplesPerPixel { got: spp });
+    }
+}
+
+#[test]
+fn f32_stats_range_reports_min_max_only_when_valid() {
+    assert_eq!(F32Stats::EMPTY.range(), None);
+    let mut dst = [0.0f32; 3];
+    let src: Vec<u8> = [2.0f32, f32::NAN, -1.5]
+        .iter()
+        .flat_map(|v| v.to_le_bytes())
+        .collect();
+    let st = stats::copy_f32_le_with_stats(&src, &mut dst, None).unwrap();
+    assert_eq!(st.range(), Some((-1.5, 2.0)));
+    let nan = f32::NAN.to_le_bytes();
+    let st = stats::copy_f32_le_with_stats(&nan, &mut dst[..1], None).unwrap();
+    assert!(st.any_nodata);
+    assert_eq!(st.range(), None);
+}
