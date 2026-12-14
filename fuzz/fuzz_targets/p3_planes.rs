@@ -394,5 +394,6 @@ fuzz_target!(|inp: Input| {
                 assert_eq!(buf, data[..need], "cf64 round trip {order:?}");
             }
         }
+        _ => unreachable!(),
     }
 });
