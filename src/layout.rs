@@ -45,6 +45,7 @@ impl fmt::Display for ByteOrder {
 /// Predictor 2 differences raw bit patterns, so the same width covers unsigned, signed and
 /// floating-point samples.
 #[repr(u8)]
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum SampleWidth {
     /// 1-byte samples (`u8`, `i8`).
@@ -114,6 +115,7 @@ impl fmt::Display for SampleWidth {
 
 /// Width of one IEEE 754 floating-point sample, for [`predictor3`](crate::predictor3).
 #[repr(u8)]
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum FloatWidth {
     /// binary16 (half precision).
