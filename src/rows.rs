@@ -583,7 +583,7 @@ macro_rules! impl_word {
     };
 }
 
-impl_word!(u8: 1, u16: 2, u32: 4, u64: 8);
+impl_word!(u8: 1, u16: 2, u32: 4, u64: 8, u128: 16);
 
 /// Scalar forward differencing `row[i] -= row[i - stride]` over `B`-byte words.
 #[inline(always)]
@@ -823,6 +823,7 @@ pub(crate) fn decode_row_p2(
             prefix_sum_words::<u32, 4>(row, spp, bo);
         }
         SampleWidth::Eight => prefix_sum_words::<u64, 8>(row, spp, bo),
+        SampleWidth::Sixteen => prefix_sum_words::<u128, 16>(row, spp, bo),
     }
 }
 
@@ -907,6 +908,7 @@ pub(crate) fn encode_row_p2(
         (SampleWidth::Two, s) => diff_words::<u16, 2>(row, s, bo),
         (SampleWidth::Four, s) => diff_words::<u32, 4>(row, s, bo),
         (SampleWidth::Eight, s) => diff_words::<u64, 8>(row, s, bo),
+        (SampleWidth::Sixteen, s) => diff_words::<u128, 16>(row, s, bo),
     }
 }
 

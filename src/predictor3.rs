@@ -84,7 +84,9 @@ use crate::rows::{
     unshuffle_row_f32_stride1, unshuffle_row_f32_stride3, unshuffle_row_f32_stride4,
     unshuffle_row_f64_stride1, unshuffle_row_u16_stride1,
 };
-use crate::shuffle::{unshuffle_planes_2, unshuffle_planes_4, unshuffle_planes_8};
+use crate::shuffle::{
+    unshuffle_planes_2, unshuffle_planes_4, unshuffle_planes_8, unshuffle_planes_16,
+};
 use crate::{BufferRole, ByteOrder, FloatWidth, Layout, Result};
 
 mod sealed {
@@ -430,6 +432,7 @@ fn decode_row_in_place_strided<T: FloatSample>(
         FloatWidth::F16 => scatter_row_strided::<2, T>(row, w, spp, spr, band_stride, dst),
         FloatWidth::F32 => scatter_row_strided::<4, T>(row, w, spp, spr, band_stride, dst),
         FloatWidth::F64 => scatter_row_strided::<8, T>(row, w, spp, spr, band_stride, dst),
+        FloatWidth::CF64 => scatter_row_strided::<16, T>(row, w, spp, spr, band_stride, dst),
     }
 }
 
@@ -474,6 +477,22 @@ fn shuffle_to_scratch<const B: usize>(
                 ByteOrder::Big => [p7, p6, p5, p4, p3, p2, p1, p0],
             };
             shuffle8_msb_first(src_chunky, planes, simd);
+        }
+        16 => {
+            for (i, sample) in src_chunky.as_chunks::<16>().0.iter().enumerate() {
+                match order {
+                    ByteOrder::Little => {
+                        for k in 0..16 {
+                            scratch[k * spr + i] = sample[15 - k];
+                        }
+                    }
+                    ByteOrder::Big => {
+                        for k in 0..16 {
+                            scratch[k * spr + i] = sample[k];
+                        }
+                    }
+                }
+            }
         }
         _ => unreachable!(),
     }
@@ -543,6 +562,15 @@ fn decode_row_chunky<const B: usize>(
                 ByteOrder::Big => core::array::from_fn(|k| &scratch[k * spr..(k + 1) * spr]),
             };
             unshuffle_planes_8(planes, row, simd);
+        }
+        16 => {
+            let planes: [&[u8]; 16] = match order {
+                ByteOrder::Little => {
+                    core::array::from_fn(|k| &scratch[(15 - k) * spr..(16 - k) * spr])
+                }
+                ByteOrder::Big => core::array::from_fn(|k| &scratch[k * spr..(k + 1) * spr]),
+            };
+            unshuffle_planes_16(planes, row);
         }
         _ => unreachable!(),
     }
@@ -773,6 +801,9 @@ impl RowCodec {
                 FloatWidth::F16 => decode_row_chunky::<2>(row, scratch, self.spp, order, self.simd),
                 FloatWidth::F32 => decode_row_chunky::<4>(row, scratch, self.spp, order, self.simd),
                 FloatWidth::F64 => decode_row_chunky::<8>(row, scratch, self.spp, order, self.simd),
+                FloatWidth::CF64 => {
+                    decode_row_chunky::<16>(row, scratch, self.spp, order, self.simd)
+                }
             }
         }
         Ok(())
@@ -807,6 +838,9 @@ impl RowCodec {
                 FloatWidth::F64 => encode_row_from_planar_strided::<8, T>(
                     src, self.width, self.spp, self.width, dst_row, scratch, self.simd,
                 ),
+                FloatWidth::CF64 => encode_row_from_planar_strided::<16, T>(
+                    src, self.width, self.spp, self.width, dst_row, scratch, self.simd,
+                ),
             }
         }
         Ok(())
@@ -835,6 +869,9 @@ impl RowCodec {
                 FloatWidth::F16 => encode_row_chunky::<2>(row, scratch, self.spp, order, self.simd),
                 FloatWidth::F32 => encode_row_chunky::<4>(row, scratch, self.spp, order, self.simd),
                 FloatWidth::F64 => encode_row_chunky::<8>(row, scratch, self.spp, order, self.simd),
+                FloatWidth::CF64 => {
+                    encode_row_chunky::<16>(row, scratch, self.spp, order, self.simd)
+                }
             }
         }
         Ok(())
@@ -1296,6 +1333,7 @@ pub fn decode_chunky_in_place(
         FloatWidth::F16 => decode_chunky::<2>(buf, layout, order, scratch),
         FloatWidth::F32 => decode_chunky::<4>(buf, layout, order, scratch),
         FloatWidth::F64 => decode_chunky::<8>(buf, layout, order, scratch),
+        FloatWidth::CF64 => decode_chunky::<16>(buf, layout, order, scratch),
     }
     Ok(())
 }
@@ -1372,6 +1410,7 @@ pub fn encode_from_planar<T: FloatSample>(
         FloatWidth::F16 => encode_planar::<2, T>(src, layout, dst, scratch),
         FloatWidth::F32 => encode_planar::<4, T>(src, layout, dst, scratch),
         FloatWidth::F64 => encode_planar::<8, T>(src, layout, dst, scratch),
+        FloatWidth::CF64 => encode_planar::<16, T>(src, layout, dst, scratch),
     }
     Ok(())
 }
@@ -1422,6 +1461,7 @@ pub fn encode_chunky_in_place(
         FloatWidth::F16 => encode_chunky::<2>(buf, layout, order, scratch),
         FloatWidth::F32 => encode_chunky::<4>(buf, layout, order, scratch),
         FloatWidth::F64 => encode_chunky::<8>(buf, layout, order, scratch),
+        FloatWidth::CF64 => encode_chunky::<16>(buf, layout, order, scratch),
     }
     Ok(())
 }

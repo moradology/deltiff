@@ -166,7 +166,7 @@ fn oversized_buffer_leaves_trailing_bytes_untouched() {
 #[test]
 fn zero_dimensions_are_noops_and_short_buffers_are_reported() {
     let mut empty: [u8; 0] = [];
-    for l in [lay(0, 5, 1), lay(5, 0, 3), lay(usize::MAX / 8, 0, 1)] {
+    for l in [lay(0, 5, 1), lay(5, 0, 3), lay(usize::MAX / 16, 0, 1)] {
         for sw in WIDTHS {
             decode_in_place(&mut empty, l, sw, ByteOrder::Little).unwrap();
             encode_in_place(&mut empty, l, sw, ByteOrder::Little).unwrap();
@@ -224,11 +224,11 @@ fn layout_rejects_zero_samples_per_pixel_and_overflow() {
     for (w, h, spp) in [
         (usize::MAX, 2, 1),
         (usize::MAX / 2, 1, 3),
-        (usize::MAX / 8 + 1, 1, 1),
+        (usize::MAX / 16 + 1, 1, 1),
         (usize::MAX / 3, usize::MAX / 3, 4),
         // Zero height still requires one scanline to be representable.
-        (usize::MAX / 4, 0, 1),
-        (1, usize::MAX / 8 + 1, 1),
+        (usize::MAX / 8, 0, 1),
+        (1, usize::MAX / 16 + 1, 1),
     ] {
         assert_eq!(
             Layout::new(w, h, spp),
@@ -237,11 +237,12 @@ fn layout_rejects_zero_samples_per_pixel_and_overflow() {
         );
     }
     // The largest representable shapes are accepted, and their sizes do not overflow.
-    let l = lay(usize::MAX / 8, 1, 1);
-    assert_eq!(l.byte_len(SampleWidth::Eight), usize::MAX / 8 * 8);
+    let l = lay(usize::MAX / 16, 1, 1);
+    assert_eq!(l.byte_len(SampleWidth::Sixteen), usize::MAX / 16 * 16);
+    assert_eq!(l.float_byte_len(FloatWidth::CF64), usize::MAX / 16 * 16);
     let l = lay(0, usize::MAX, 7);
-    assert_eq!(l.byte_len(SampleWidth::Eight), 0);
-    assert_eq!(l.row_bytes(SampleWidth::Eight), 0);
+    assert_eq!(l.byte_len(SampleWidth::Sixteen), 0);
+    assert_eq!(l.row_bytes(SampleWidth::Sixteen), 0);
 }
 
 #[test]
@@ -254,10 +255,14 @@ fn layout_accessors_report_sizes() {
     assert_eq!(l.float_row_bytes(FloatWidth::F16), 16);
     assert_eq!(l.float_byte_len(FloatWidth::F32), 96);
     assert_eq!(l.float_byte_len(FloatWidth::F64), 192);
+    assert_eq!(l.float_row_bytes(FloatWidth::CF64), 128);
+    assert_eq!(l.float_byte_len(FloatWidth::CF64), 384);
     assert_eq!(lay(9, 0, 3).row_bytes(SampleWidth::Eight), 9 * 3 * 8);
     assert_eq!(lay(9, 0, 3).byte_len(SampleWidth::Eight), 0);
     assert_eq!(lay(9, 0, 3).float_row_bytes(FloatWidth::F64), 9 * 3 * 8);
     assert_eq!(lay(9, 0, 3).float_byte_len(FloatWidth::F64), 0);
+    assert_eq!(lay(9, 0, 3).float_row_bytes(FloatWidth::CF64), 9 * 3 * 16);
+    assert_eq!(lay(9, 0, 3).float_byte_len(FloatWidth::CF64), 0);
     assert_eq!(l.to_string(), "4x3x2");
 
     // Self-documenting constructors: Layout::planar and TileDims
@@ -313,9 +318,9 @@ fn layout_size_accessors_are_const_evaluable() {
 
 #[test]
 fn sample_width_conversions_and_standard_traits() {
-    for n in 0..=16usize {
+    for n in 0..=20usize {
         let w = SampleWidth::from_bytes(n);
-        assert_eq!(w.is_some(), matches!(n, 1 | 2 | 4 | 8), "n={n}");
+        assert_eq!(w.is_some(), matches!(n, 1 | 2 | 4 | 8 | 16), "n={n}");
         assert_eq!(
             SampleWidth::try_from(n),
             w.ok_or(Error::InvalidSampleWidth { got: n })
@@ -324,7 +329,7 @@ fn sample_width_conversions_and_standard_traits() {
             assert_eq!(w.bytes(), n);
         }
         let f = FloatWidth::from_bytes(n);
-        assert_eq!(f.is_some(), matches!(n, 2 | 4 | 8), "n={n}");
+        assert_eq!(f.is_some(), matches!(n, 2 | 4 | 8 | 16), "n={n}");
         assert_eq!(
             FloatWidth::try_from(n),
             f.ok_or(Error::InvalidFloatWidth { got: n })
@@ -345,17 +350,21 @@ fn sample_width_conversions_and_standard_traits() {
     assert!(SampleWidth::One < SampleWidth::Two);
     assert!(SampleWidth::Two < SampleWidth::Four);
     assert!(SampleWidth::Four < SampleWidth::Eight);
+    assert!(SampleWidth::Eight < SampleWidth::Sixteen);
     assert!(FloatWidth::F16 < FloatWidth::F32);
     assert!(FloatWidth::F32 < FloatWidth::F64);
+    assert!(FloatWidth::F64 < FloatWidth::CF64);
 
     // Display & ByteOrder::NATIVE
     assert_eq!(SampleWidth::One.to_string(), "1-byte");
     assert_eq!(SampleWidth::Two.to_string(), "2-byte");
     assert_eq!(SampleWidth::Four.to_string(), "4-byte");
     assert_eq!(SampleWidth::Eight.to_string(), "8-byte");
+    assert_eq!(SampleWidth::Sixteen.to_string(), "16-byte");
     assert_eq!(FloatWidth::F16.to_string(), "f16");
     assert_eq!(FloatWidth::F32.to_string(), "f32");
     assert_eq!(FloatWidth::F64.to_string(), "f64");
+    assert_eq!(FloatWidth::CF64.to_string(), "cf64");
     assert_eq!(ByteOrder::Little.to_string(), "little-endian");
     assert_eq!(ByteOrder::Big.to_string(), "big-endian");
     #[cfg(target_endian = "little")]
@@ -427,11 +436,11 @@ fn errors_display_their_condition_and_hash() {
     assert_eq!(errs[7].to_string(), "element size must be at least 1");
     assert_eq!(
         errs[8].to_string(),
-        "invalid sample width: 3 bytes (expected 1, 2, 4, or 8)"
+        "invalid sample width: 3 bytes (expected 1, 2, 4, 8, or 16)"
     );
     assert_eq!(
         errs[9].to_string(),
-        "invalid float width: 1 bytes (expected 2, 4, or 8)"
+        "invalid float width: 1 bytes (expected 2, 4, 8, or 16)"
     );
 }
 
@@ -479,9 +488,9 @@ fn misaligned_subslices_match_reference_and_leave_margins_untouched() {
 fn extreme_dimensions_with_tiny_buffers_are_rejected() {
     let mut buf = [0u8; 64];
     for l in [
-        lay(usize::MAX / 16, 1, 1),
+        lay(usize::MAX / 32, 1, 1),
         lay(1, usize::MAX / 16, 1),
-        lay(usize::MAX / 8, 1, 1),
+        lay(usize::MAX / 16, 1, 1),
         lay(usize::MAX / 64, 2, 2),
     ] {
         for sw in WIDTHS {

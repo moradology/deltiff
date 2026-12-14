@@ -238,7 +238,7 @@ fn unshuffle_simd_misaligned_subslices_match_scalar_and_preserve_guards() {
     let simd_codec = Codec::new();
     let scalar_codec = Codec::scalar();
 
-    for elem_size in [2usize, 4, 8] {
+    for elem_size in [2usize, 4, 8, 16] {
         for count in thin(&[1usize, 15, 16, 17, 31, 32, 33, 63, 64, 65, 129], 3) {
             let len = count * elem_size;
             let src = bytes(len, (elem_size * 53 + count) as u64);

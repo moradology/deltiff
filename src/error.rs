@@ -34,7 +34,7 @@ pub enum Error {
     /// [`Layout::new`](crate::Layout::new) was given `samples_per_pixel == 0`.
     ZeroSamplesPerPixel,
     /// [`Layout::new`](crate::Layout::new) was given dimensions whose size in bytes
-    /// (`width * height * samples_per_pixel * 8`, or one scanline of it) overflows `usize`.
+    /// (`width * height * samples_per_pixel * 16`, or one scanline of it) overflows `usize`.
     LayoutOverflow,
     /// A predictor buffer (input, output, in-place, or scratch) is shorter than the layout
     /// requires.
@@ -61,12 +61,13 @@ pub enum Error {
     /// [`shuffle::unshuffle_bytes`](crate::shuffle::unshuffle_bytes) was given `elem_size == 0`.
     ZeroElementSize,
     /// [`SampleWidth::try_from`](crate::SampleWidth) was given a byte width other than 1, 2, 4,
-    /// or 8.
+    /// 8, or 16.
     InvalidSampleWidth {
         /// The unsupported byte width.
         got: usize,
     },
-    /// [`FloatWidth::try_from`](crate::FloatWidth) was given a byte width other than 2, 4, or 8.
+    /// [`FloatWidth::try_from`](crate::FloatWidth) was given a byte width other than 2, 4, 8,
+    /// or 16.
     InvalidFloatWidth {
         /// The unsupported byte width.
         got: usize,
@@ -92,11 +93,14 @@ impl fmt::Display for Error {
             Error::InvalidSampleWidth { got } => {
                 write!(
                     f,
-                    "invalid sample width: {got} bytes (expected 1, 2, 4, or 8)"
+                    "invalid sample width: {got} bytes (expected 1, 2, 4, 8, or 16)"
                 )
             }
             Error::InvalidFloatWidth { got } => {
-                write!(f, "invalid float width: {got} bytes (expected 2, 4, or 8)")
+                write!(
+                    f,
+                    "invalid float width: {got} bytes (expected 2, 4, 8, or 16)"
+                )
             }
         }
     }

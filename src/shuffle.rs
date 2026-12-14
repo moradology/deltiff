@@ -617,6 +617,44 @@ pub(crate) fn unshuffle_planes_8(planes: [&[u8]; 8], dst: &mut [u8], simd: Optio
     }
 }
 
+/// Interleave sixteen byte planes (`planes[0..16]`) of length `count` into `dst[..count * 16]`.
+#[inline]
+pub(crate) fn unshuffle_planes_16(planes: [&[u8]; 16], dst: &mut [u8]) {
+    let mut count = dst.len() / 16;
+    for p in &planes {
+        count = count.min(p.len());
+    }
+
+    // L1-resident 64-element tiled safe Rust interleave (auto-vectorizes on NEON / SSE2).
+    const T: usize = 64;
+    let chunks: [&[[u8; T]]; 16] = core::array::from_fn(|b| planes[b][..count].as_chunks::<T>().0);
+    let (dst_tiles, dst_rem) = dst[..count * 16].as_chunks_mut::<{ T * 16 }>();
+    let mut lo = [0u64; T];
+    let mut hi = [0u64; T];
+
+    for (idx, out_tile) in dst_tiles.iter_mut().enumerate() {
+        pack_8_tile(core::array::from_fn(|b| &chunks[b][idx]), &mut lo);
+        pack_8_tile(core::array::from_fn(|b| &chunks[b + 8][idx]), &mut hi);
+        for (slot, (&w0, &w1)) in out_tile
+            .as_chunks_mut::<16>()
+            .0
+            .iter_mut()
+            .zip(lo.iter().zip(hi.iter()))
+        {
+            slot[..8].copy_from_slice(&w0.to_le_bytes());
+            slot[8..].copy_from_slice(&w1.to_le_bytes());
+        }
+    }
+
+    let done = dst_tiles.len() * T;
+    for (j, out) in dst_rem.as_chunks_mut::<16>().0.iter_mut().enumerate() {
+        let idx = done + j;
+        for b in 0..16 {
+            out[b] = planes[b][idx];
+        }
+    }
+}
+
 /// Split two-byte elements of `src` into byte planes `p0` (byte 0) and `p1` (byte 1).
 #[inline]
 fn shuffle_planes_2(src: &[u8], p0: &mut [u8], p1: &mut [u8], simd: Option<SimdToken>) {
@@ -791,6 +829,31 @@ impl Codec {
             [p0, p1, p2, p3, p4, p5, p6, p7] => {
                 unshuffle_planes_8([p0, p1, p2, p3, p4, p5, p6, p7], dst, self.simd);
             }
+            [
+                p0,
+                p1,
+                p2,
+                p3,
+                p4,
+                p5,
+                p6,
+                p7,
+                p8,
+                p9,
+                p10,
+                p11,
+                p12,
+                p13,
+                p14,
+                p15,
+            ] => {
+                unshuffle_planes_16(
+                    [
+                        p0, p1, p2, p3, p4, p5, p6, p7, p8, p9, p10, p11, p12, p13, p14, p15,
+                    ],
+                    dst,
+                );
+            }
             _ => {
                 for (i, out) in dst.as_chunks_mut::<N>().0.iter_mut().enumerate() {
                     for (o, plane) in out.iter_mut().zip(&planes) {
@@ -882,6 +945,10 @@ impl Codec {
                 core::array::from_fn(|k| &src[k * count..(k + 1) * count]),
                 dst,
                 self.simd,
+            ),
+            16 => unshuffle_planes_16(
+                core::array::from_fn(|k| &src[k * count..(k + 1) * count]),
+                dst,
             ),
             _ => {
                 for i in 0..count {
