@@ -16,7 +16,11 @@
 //! `simd128` on `wasm32` (compile-time). Functions taking pointers additionally document how
 //! many bytes must be readable/writable from each pointer in their `# Safety` section.
 
-#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+#[cfg(all(
+    target_arch = "aarch64",
+    target_feature = "neon",
+    target_endian = "little"
+))]
 pub(crate) mod ops {
     use core::arch::aarch64::*;
 
@@ -143,7 +147,11 @@ pub(crate) mod ops {
 // Inverse Predictor 2 & Predictor 3 Decode Primitives
 // ============================================================================
 
-#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+#[cfg(all(
+    target_arch = "aarch64",
+    target_feature = "neon",
+    target_endian = "little"
+))]
 pub(crate) mod decode {
     use core::arch::aarch64::*;
 

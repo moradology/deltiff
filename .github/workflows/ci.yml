@@ -43,8 +43,10 @@ jobs:
           cargo package --list --allow-dirty > /tmp/pkg.txt
           cat /tmp/pkg.txt
           test -s /tmp/pkg.txt
-          ! grep -q '^fuzz/' /tmp/pkg.txt
-          ! grep -q '^oracle/' /tmp/pkg.txt
+          if grep -E '^(fuzz|oracle)/' /tmp/pkg.txt; then
+            echo "Forbidden files in package" >&2
+            exit 1
+          fi
           cargo package --allow-dirty --no-verify
           rm -rf /tmp/pkg-verify && mkdir -p /tmp/pkg-verify
           tar -xzf target/package/deltiff-*.crate -C /tmp/pkg-verify
