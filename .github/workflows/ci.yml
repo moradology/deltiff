@@ -10,11 +10,16 @@ env:
   CARGO_TERM_COLOR: always
   RUST_MIN_STACK: 8388608
 
+permissions:
+  contents: read
+
 jobs:
   lint:
-    runs-on: thales
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
@@ -50,10 +55,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [thales, arm64-mini]
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Report SIMD features
@@ -72,9 +79,11 @@ jobs:
   # wasm32: type-check the browser target and execute the test suite under wasmtime,
   # with simd128 and as a scalar control.
   wasm:
-    runs-on: thales
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown, wasm32-wasip1
@@ -99,9 +108,11 @@ jobs:
           CARGO_TARGET_WASM32_WASIP1_RUNNER: wasmtime
 
   msrv:
-    runs-on: thales
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@1.88
       - uses: Swatinem/rust-cache@v2
       - name: Test on MSRV (1.88)
@@ -110,9 +121,11 @@ jobs:
         run: cargo check --no-default-features
 
   miri:
-    runs-on: thales
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@nightly
         with:
           components: miri
@@ -123,9 +136,11 @@ jobs:
           RUSTFLAGS: --cfg deltiff_force_scalar
 
   docs:
-    runs-on: thales
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@nightly
       - uses: Swatinem/rust-cache@v2
       - name: Build docs as docs.rs does
@@ -135,11 +150,12 @@ jobs:
 
   semver:
     if: github.event_name == 'pull_request'
-    runs-on: thales
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          persist-credentials: false
       - uses: obi1kenobi/cargo-semver-checks-action@v2
         with:
           baseline-rev: ${{ github.event.pull_request.base.sha }}
@@ -149,10 +165,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [thales, arm64-mini]
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@nightly
       - uses: taiki-e/install-action@v2
         with:
