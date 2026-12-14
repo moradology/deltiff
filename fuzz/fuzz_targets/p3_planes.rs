@@ -280,10 +280,11 @@ fn check_type<T: Sample>(data: &[u8], l: Layout, off: usize, need: usize, len: u
 }
 
 fuzz_target!(|inp: Input| {
-    let width = match inp.sample_bits % 3 {
+    let width = match inp.sample_bits % 4 {
         0 => FloatWidth::F16,
         1 => FloatWidth::F32,
-        _ => FloatWidth::F64,
+        2 => FloatWidth::F64,
+        _ => FloatWidth::CF64,
     };
     let off = usize::from(inp.alignment % 32);
 
@@ -359,5 +360,40 @@ fuzz_target!(|inp: Input| {
         FloatWidth::F16 => check_type::<u16>(&data, l, off, need, len),
         FloatWidth::F32 => check_type::<f32>(&data, l, off, need, len),
         FloatWidth::F64 => check_type::<f64>(&data, l, off, need, len),
+        FloatWidth::CF64 => {
+            let mut scratch = vec![0u8; predictor3::scratch_len(l, FloatWidth::CF64)];
+            if len < need {
+                assert!(
+                    predictor3::encode_chunky_in_place(
+                        &mut data.clone(),
+                        l,
+                        FloatWidth::CF64,
+                        ByteOrder::Little,
+                        &mut scratch
+                    )
+                    .is_err()
+                );
+                assert!(
+                    predictor3::decode_chunky_in_place(
+                        &mut data.clone(),
+                        l,
+                        FloatWidth::CF64,
+                        ByteOrder::Big,
+                        &mut scratch
+                    )
+                    .is_err()
+                );
+                return;
+            }
+            for order in [ByteOrder::Little, ByteOrder::Big] {
+                let mut buf = data[..need].to_vec();
+                predictor3::encode_chunky_in_place(&mut buf, l, FloatWidth::CF64, order, &mut scratch)
+                    .unwrap();
+                predictor3::decode_chunky_in_place(&mut buf, l, FloatWidth::CF64, order, &mut scratch)
+                    .unwrap();
+                assert_eq!(buf, data[..need], "cf64 round trip {order:?}");
+            }
+        }
+        _ => unreachable!(),
     }
 });

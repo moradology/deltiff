@@ -45,6 +45,7 @@ impl fmt::Display for ByteOrder {
 /// Predictor 2 differences raw bit patterns, so the same width covers unsigned, signed and
 /// floating-point samples.
 #[repr(u8)]
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum SampleWidth {
     /// 1-byte samples (`u8`, `i8`).
@@ -55,15 +56,18 @@ pub enum SampleWidth {
     Four = 4,
     /// 8-byte samples (`u64`, `i64`, `f64`).
     Eight = 8,
+    /// 16-byte samples (e.g. complex binary64 / `CFloat64`).
+    Sixteen = 16,
 }
 
 impl SampleWidth {
-    /// The width for `n`-byte samples, or `None` unless `n` is 1, 2, 4 or 8.
+    /// The width for `n`-byte samples, or `None` unless `n` is 1, 2, 4, 8 or 16.
     ///
     /// ```
     /// use deltiff::SampleWidth;
     ///
     /// assert_eq!(SampleWidth::from_bytes(2), Some(SampleWidth::Two));
+    /// assert_eq!(SampleWidth::from_bytes(16), Some(SampleWidth::Sixteen));
     /// assert_eq!(SampleWidth::from_bytes(3), None);
     /// ```
     #[inline]
@@ -74,6 +78,7 @@ impl SampleWidth {
             2 => Some(Self::Two),
             4 => Some(Self::Four),
             8 => Some(Self::Eight),
+            16 => Some(Self::Sixteen),
             _ => None,
         }
     }
@@ -103,12 +108,14 @@ impl fmt::Display for SampleWidth {
             Self::Two => "2-byte",
             Self::Four => "4-byte",
             Self::Eight => "8-byte",
+            Self::Sixteen => "16-byte",
         })
     }
 }
 
 /// Width of one IEEE 754 floating-point sample, for [`predictor3`](crate::predictor3).
 #[repr(u8)]
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum FloatWidth {
     /// binary16 (half precision).
@@ -117,15 +124,18 @@ pub enum FloatWidth {
     F32 = 4,
     /// binary64 (`f64`).
     F64 = 8,
+    /// 16-byte complex binary64 (`CFloat64`, `SampleFormat = 6`, `BitsPerSample = 128`).
+    CF64 = 16,
 }
 
 impl FloatWidth {
-    /// The width for `n`-byte floats, or `None` unless `n` is 2, 4 or 8.
+    /// The width for `n`-byte floats, or `None` unless `n` is 2, 4, 8 or 16.
     ///
     /// ```
     /// use deltiff::FloatWidth;
     ///
     /// assert_eq!(FloatWidth::from_bytes(4), Some(FloatWidth::F32));
+    /// assert_eq!(FloatWidth::from_bytes(16), Some(FloatWidth::CF64));
     /// assert_eq!(FloatWidth::from_bytes(1), None);
     /// ```
     #[inline]
@@ -135,6 +145,7 @@ impl FloatWidth {
             2 => Some(Self::F16),
             4 => Some(Self::F32),
             8 => Some(Self::F64),
+            16 => Some(Self::CF64),
             _ => None,
         }
     }
@@ -152,6 +163,7 @@ impl FloatWidth {
             Self::F16 => SampleWidth::Two,
             Self::F32 => SampleWidth::Four,
             Self::F64 => SampleWidth::Eight,
+            Self::CF64 => SampleWidth::Sixteen,
         }
     }
 }
@@ -182,6 +194,7 @@ impl TryFrom<SampleWidth> for FloatWidth {
             SampleWidth::Two => Ok(Self::F16),
             SampleWidth::Four => Ok(Self::F32),
             SampleWidth::Eight => Ok(Self::F64),
+            SampleWidth::Sixteen => Ok(Self::CF64),
         }
     }
 }
@@ -193,6 +206,7 @@ impl fmt::Display for FloatWidth {
             Self::F16 => "f16",
             Self::F32 => "f32",
             Self::F64 => "f64",
+            Self::CF64 => "cf64",
         })
     }
 }
@@ -287,7 +301,7 @@ pub struct Layout {
 }
 
 /// Bytes in the widest supported sample; [`Layout::new`] proves sizes for this width.
-const MAX_SAMPLE_BYTES: usize = 8;
+const MAX_SAMPLE_BYTES: usize = 16;
 
 impl Layout {
     /// Validate and create a layout.
@@ -298,7 +312,7 @@ impl Layout {
     ///
     /// # Errors
     /// [`Error::ZeroSamplesPerPixel`] if `samples_per_pixel == 0`; [`Error::LayoutOverflow`]
-    /// if `width * samples_per_pixel * 8` or `width * height * samples_per_pixel * 8`
+    /// if `width * samples_per_pixel * 16` or `width * height * samples_per_pixel * 16`
     /// overflows `usize`.
     #[inline]
     pub const fn new(width: usize, height: usize, samples_per_pixel: usize) -> Result<Self> {
@@ -336,7 +350,7 @@ impl Layout {
     /// TIFF tiles without passing a trailing `1`.
     ///
     /// # Errors
-    /// [`Error::LayoutOverflow`] if `width * 8` or `width * height * 8` overflows `usize`.
+    /// [`Error::LayoutOverflow`] if `width * 16` or `width * height * 16` overflows `usize`.
     ///
     /// # Examples
     /// ```
@@ -360,7 +374,7 @@ impl Layout {
     ///
     /// # Errors
     /// [`Error::ZeroSamplesPerPixel`] if `samples_per_pixel == 0`; [`Error::LayoutOverflow`]
-    /// if `width * samples_per_pixel * 8` overflows `usize`.
+    /// if `width * samples_per_pixel * 16` overflows `usize`.
     ///
     /// # Examples
     /// ```

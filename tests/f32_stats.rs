@@ -173,10 +173,10 @@ fn multiband_predictor3_to_planar_with_stats_matches_scalar_reference() {
 
 #[test]
 fn multiband_predictor3_stats_accepts_max_width_zero_height_layout() {
-    // `Layout::new(width, 0, 2)` is valid up to `width = usize::MAX / (2 * 8)`.
+    // `Layout::new(width, 0, 2)` is valid up to `width = usize::MAX / (2 * 16)`.
     // The old fallback constructed a synthetic `Layout::new(row_bytes / 2, 1, 2)` whose
-    // 8-byte sample check multiplied by 4x again and failed with `Error::LayoutOverflow`.
-    let max_valid_width = usize::MAX / (2 * 8);
+    // max-sample-byte check multiplied by 4x again and failed with `Error::LayoutOverflow`.
+    let max_valid_width = usize::MAX / (2 * 16);
     let layout = Layout::new(max_valid_width, 0, 2).unwrap();
     let mut raw = [];
     let mut b0 = [];
