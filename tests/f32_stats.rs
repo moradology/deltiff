@@ -1,5 +1,5 @@
 //! Compare all three fused decoders with an independent scalar reduction.
-use deltiff::{ByteOrder, F32Stats, Layout, predictor3, stats};
+use deltiff::{ByteOrder, F32Stats, Layout, SampleWidth, predictor2, predictor3, stats};
 
 fn check(input: &[f32], nodata: Option<f32>) {
     let width = input.len() / 2;
@@ -73,6 +73,38 @@ fn check(input: &[f32], nodata: Option<f32>) {
     )
     .unwrap();
     verify(&dst, stat[0]);
+}
+
+#[test]
+fn signed_zero_extrema_survive_simd_lanes_and_scalar_tails() {
+    for width in [9, 16] {
+        let layout = Layout::new(width, 1, 1).unwrap();
+        for first in [0.0f32, -0.0] {
+            let mut input = vec![first; width];
+            input[8..].fill(-first);
+            for order in [ByteOrder::Little, ByteOrder::Big] {
+                let mut deltas: Vec<_> = input
+                    .iter()
+                    .flat_map(|x| match order {
+                        ByteOrder::Little => x.to_le_bytes(),
+                        ByteOrder::Big => x.to_be_bytes(),
+                    })
+                    .collect();
+                predictor2::encode_in_place(&mut deltas, layout, SampleWidth::Four, order).unwrap();
+                let mut dst = vec![0.0; width];
+                let stat =
+                    stats::decode_f32_predictor2_with_stats(&deltas, layout, order, None, &mut dst)
+                        .unwrap();
+                assert_eq!(stat.min.to_bits(), (-0.0f32).to_bits());
+                assert_eq!(stat.max.to_bits(), 0.0f32.to_bits());
+                assert!(
+                    dst.iter()
+                        .zip(&input)
+                        .all(|(x, y)| x.to_bits() == y.to_bits())
+                );
+            }
+        }
+    }
 }
 
 #[test]
