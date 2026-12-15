@@ -19,9 +19,12 @@ fn has_avx2() -> bool {
     }
 }
 
-/// Per-band validity and finite extrema accumulated during an `f32` decode pass.
+/// Per-band validity and extrema accumulated during an `f32` decode pass.
+/// NaNs and samples equal to the configured nodata value are excluded.
+/// Both infinities are valid unless they match that value.
 /// When both zero signs occur, minima prefer `-0.0` and maxima prefer `+0.0`.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub struct F32Stats {
     /// `true` if at least one non-nodata, non-NaN sample was observed.
     pub any_valid: bool,
@@ -41,6 +44,23 @@ impl F32Stats {
         min: f32::INFINITY,
         max: f32::NEG_INFINITY,
     };
+
+    /// Combine another tile's statistics for this band into this accumulator.
+    /// Tiles with no valid samples contribute only their nodata flag.
+    #[must_use]
+    pub fn merge(mut self, other: Self) -> Self {
+        self.any_nodata |= other.any_nodata;
+        if other.any_valid {
+            if self.any_valid {
+                self.merge_extrema(other.min, other.max);
+            } else {
+                self.min = other.min;
+                self.max = other.max;
+                self.any_valid = true;
+            }
+        }
+        self
+    }
 
     /// The `(min, max)` of the valid samples, or `None` if no valid sample was observed.
     ///
@@ -1104,5 +1124,57 @@ mod multiband_p3_unit_tests {
                 assert!(stats[b].any_valid && !stats[b].any_nodata);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod merge_tests {
+    use super::*;
+
+    fn tile(value: f32, nodata: Option<f32>) -> F32Stats {
+        // Include a vector block and a scalar tail.
+        let bytes = value.to_le_bytes().repeat(17);
+        copy_f32_le_with_stats(&bytes, &mut [0.0; 17], nodata).unwrap()
+    }
+
+    #[test]
+    fn empty_tiles_are_identity() {
+        let mut stats = F32Stats::EMPTY;
+        stats = stats.merge(F32Stats::EMPTY);
+        assert_eq!(stats, F32Stats::EMPTY);
+        let valid = tile(3.0, None);
+        stats = stats.merge(valid);
+        assert_eq!(stats, valid);
+        stats = stats.merge(F32Stats::EMPTY);
+        assert_eq!(stats, valid);
+        stats = stats.merge(tile(-2.0, None));
+        assert_eq!(stats.range(), Some((-2.0, 3.0)));
+    }
+
+    #[test]
+    fn nodata_only_tiles_preserve_flags_and_signed_zero() {
+        let mut stats = tile(f32::NAN, None);
+        assert_eq!(stats.range(), None);
+        stats = stats.merge(tile(0.0, None));
+        assert!(stats.any_nodata);
+        stats = stats.merge(tile(-0.0, None));
+        assert_eq!(stats.min.to_bits(), (-0.0f32).to_bits());
+        assert_eq!(stats.max.to_bits(), 0);
+    }
+
+    #[test]
+    fn infinities_are_valid_unless_selected_as_nodata() {
+        let mut stats = F32Stats::EMPTY;
+        for value in [f32::INFINITY, f32::NEG_INFINITY] {
+            let valid = tile(value, None);
+            assert_eq!(valid.range(), Some((value, value)));
+            assert!(!valid.any_nodata);
+            stats = stats.merge(valid);
+            let missing = tile(value, Some(value));
+            assert_eq!(missing.range(), None);
+            stats = stats.merge(missing);
+            assert!(stats.any_nodata);
+        }
+        assert_eq!(stats.range(), Some((f32::NEG_INFINITY, f32::INFINITY)));
     }
 }

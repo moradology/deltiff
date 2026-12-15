@@ -40,3 +40,17 @@ pub(crate) fn thin<T: Copy>(items: &[T], n: usize) -> Vec<T> {
         items.to_vec()
     }
 }
+
+pub(super) fn assert_same_codec<T: Eq + std::hash::Hash + std::fmt::Debug>(auto: T, scalar: T) {
+    use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
+    let hasher = BuildHasherDefault::<DefaultHasher>::default();
+    assert_eq!(auto, scalar);
+    assert_eq!(hasher.hash_one(auto), hasher.hash_one(scalar));
+}
+
+#[test]
+fn default_tile_is_empty_and_single_band() {
+    let dims = crate::TileDims::default();
+    assert_eq!((dims.width, dims.height, dims.samples_per_pixel), (0, 0, 1));
+    assert_eq!(dims.into_layout(), crate::Layout::new(0, 0, 1));
+}

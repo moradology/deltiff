@@ -754,7 +754,9 @@ fn check_flat_lengths(src_len: usize, dst_len: usize, elem_size: usize) -> Resul
 /// assert_eq!(back, src);
 /// # Ok::<(), deltiff::Error>(())
 /// ```
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+///
+/// Equality and hashing ignore the detected SIMD backend.
+#[derive(Debug, Clone, Copy)]
 pub struct Codec {
     simd: Option<SimdToken>,
 }
@@ -763,6 +765,20 @@ impl Default for Codec {
     #[inline]
     fn default() -> Self {
         Self::new()
+    }
+}
+
+impl PartialEq for Codec {
+    fn eq(&self, _other: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for Codec {}
+
+impl core::hash::Hash for Codec {
+    fn hash<H: core::hash::Hasher>(&self, _state: &mut H) {
+        // The backend is the only field, so every codec has the same configuration.
     }
 }
 
@@ -1074,4 +1090,10 @@ pub fn shuffle_bytes(src: &[u8], dst: &mut [u8], elem_size: usize) -> Result<()>
 #[inline]
 pub fn unshuffle_bytes(src: &[u8], dst: &mut [u8], elem_size: usize) -> Result<()> {
     Codec::new().unshuffle_bytes(src, dst, elem_size)
+}
+
+#[test]
+fn codec_identity_ignores_backend() {
+    let auto = Codec::new();
+    crate::tests::assert_same_codec(auto, Codec { simd: None });
 }
