@@ -239,6 +239,17 @@ pub struct TileDims {
     pub samples_per_pixel: usize,
 }
 
+impl Default for TileDims {
+    /// An empty, single-band tile.
+    fn default() -> Self {
+        Self {
+            width: 0,
+            height: 0,
+            samples_per_pixel: 1,
+        }
+    }
+}
+
 impl TileDims {
     /// Validate these dimensions into a [`Layout`].
     ///

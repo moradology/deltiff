@@ -187,12 +187,11 @@ fn predictor3_planar_stats_match_independent_encoder_decoder_and_reducer() {
                 let mut storage = vec![vec![f32::from_bits(0xDEAD_BEEF); pixels + 3]; bands];
                 let mut slices: Vec<&mut [f32]> =
                     storage.iter_mut().map(Vec::as_mut_slice).collect();
-                let stale = F32Stats {
-                    any_valid: true,
-                    any_nodata: true,
-                    min: -1.0e30,
-                    max: 1.0e30,
-                };
+                let mut stale = F32Stats::EMPTY;
+                stale.any_valid = true;
+                stale.any_nodata = true;
+                stale.min = -1.0e30;
+                stale.max = 1.0e30;
                 let mut stats = vec![stale; bands + 1];
                 decode_f32_predictor3_to_planar_with_stats(
                     &mut raw,
@@ -236,12 +235,12 @@ const DST_SENTINEL: u32 = 0x7FC5_A5A5; // NaN payload: never equal by value, onl
 const RAW_SENTINEL: u8 = 0xA7;
 
 fn sentinel_stats(i: usize) -> F32Stats {
-    F32Stats {
-        any_valid: true,
-        any_nodata: i.is_multiple_of(2),
-        min: f32::from_bits(0x7FC0_0BAD + i as u32),
-        max: -123.5 - i as f32,
-    }
+    let mut stats = F32Stats::EMPTY;
+    stats.any_valid = true;
+    stats.any_nodata = i.is_multiple_of(2);
+    stats.min = f32::from_bits(0x7FC0_0BAD + i as u32);
+    stats.max = -123.5 - i as f32;
+    stats
 }
 
 fn stats_bits(s: &F32Stats) -> (bool, bool, u32, u32) {

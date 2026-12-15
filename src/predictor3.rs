@@ -650,12 +650,34 @@ fn encode_row_from_planar_strided<const B: usize, T: FloatSample>(
 /// assert_eq!(sum, 0.0);
 /// # Ok::<(), deltiff::Error>(())
 /// ```
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+///
+/// Equality and hashing ignore the detected SIMD backend.
+#[derive(Debug, Clone, Copy)]
 pub struct RowCodec {
     width: usize,
     spp: usize,
     spr: usize,
     simd: Option<SimdToken>,
+}
+
+impl RowCodec {
+    fn config(&self) -> (usize, usize, usize) {
+        (self.width, self.spp, self.spr)
+    }
+}
+
+impl PartialEq for RowCodec {
+    fn eq(&self, other: &Self) -> bool {
+        self.config() == other.config()
+    }
+}
+
+impl Eq for RowCodec {}
+
+impl core::hash::Hash for RowCodec {
+    fn hash<H: core::hash::Hasher>(&self, state: &mut H) {
+        core::hash::Hash::hash(&self.config(), state)
+    }
 }
 
 impl RowCodec {
@@ -1552,4 +1574,11 @@ pub fn encode_chunky_in_place(
         FloatWidth::CF64 => encode_chunky::<16>(buf, layout, order, scratch),
     }
     Ok(())
+}
+
+#[test]
+fn codec_identity_ignores_backend() {
+    let auto = RowCodec::new(Layout::new(4, 1, 3).unwrap());
+    crate::tests::assert_same_codec(auto, RowCodec { simd: None, ..auto });
+    assert_ne!(auto, RowCodec::new(Layout::new(3, 1, 4).unwrap()));
 }

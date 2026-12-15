@@ -47,13 +47,35 @@ use crate::{BufferRole, ByteOrder, Layout, Result, SampleWidth};
 /// assert_eq!(tile, [10, 11, 12, 13, 20, 22, 24, 26]);
 /// # Ok::<(), deltiff::Error>(())
 /// ```
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+///
+/// Equality and hashing ignore the detected SIMD backend.
+#[derive(Debug, Clone, Copy)]
 pub struct RowCodec {
     row_bytes: usize,
     spp: usize,
     width: SampleWidth,
     order: ByteOrder,
     simd: Option<SimdToken>,
+}
+
+impl RowCodec {
+    fn config(&self) -> (usize, usize, SampleWidth, ByteOrder) {
+        (self.row_bytes, self.spp, self.width, self.order)
+    }
+}
+
+impl PartialEq for RowCodec {
+    fn eq(&self, other: &Self) -> bool {
+        self.config() == other.config()
+    }
+}
+
+impl Eq for RowCodec {}
+
+impl core::hash::Hash for RowCodec {
+    fn hash<H: core::hash::Hasher>(&self, state: &mut H) {
+        core::hash::Hash::hash(&self.config(), state)
+    }
 }
 
 impl RowCodec {
@@ -288,4 +310,21 @@ pub fn encode_in_place(
     order: ByteOrder,
 ) -> Result<()> {
     for_each_row(buf, layout, width, order, RowCodec::encode_row_exact)
+}
+
+#[test]
+fn codec_identity_ignores_backend() {
+    let auto = RowCodec::new(
+        Layout::new(4, 1, 3).unwrap(),
+        SampleWidth::Two,
+        ByteOrder::Little,
+    );
+    crate::tests::assert_same_codec(auto, RowCodec { simd: None, ..auto });
+    assert_ne!(
+        auto,
+        RowCodec {
+            order: ByteOrder::Big,
+            ..auto
+        }
+    );
 }

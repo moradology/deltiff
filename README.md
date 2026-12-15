@@ -52,7 +52,7 @@ For immutable Predictor 3 input, use `predictor3::decode_chunky_into(src, dst, l
 
 **Scratch memory:** `decode_to_planar`, `decode_chunky_into`, `decode_chunky_in_place`, `encode_from_planar`, and `encode_chunky_in_place` (and their row counterparts) take one scanline of caller-supplied scratch, `predictor3::scratch_len(layout, width)` bytes; the crate never allocates. Every buffer, scratch included, is validated before any work is done (also for zero-area layouts), and a short buffer is reported as `Error::BufferTooSmall { buffer, needed, got }` identifying the failing `BufferRole` with all outputs unmodified.
 
-**Fused statistics:** the `stats` functions decode `f32` samples and, in the same pass, replace `NaN` and the optional `nodata` value with `f32::NAN` and accumulate an `F32Stats { any_valid, any_nodata, min, max }` over the remaining samples. They use AVX2 on x86_64 and NEON on little-endian aarch64, with scalar fallbacks elsewhere. The AVX2 path fuses 1- and 3-band Predictor 3. `decode_f32_predictor3_to_planar_with_stats` uses `raw` as working storage, so `raw` is overwritten.
+**Fused statistics:** the `stats` functions decode `f32` samples and, in the same pass, replace `NaN` and the optional `nodata` value with `f32::NAN` and accumulate an `F32Stats { any_valid, any_nodata, min, max }` over the remaining samples. Infinities count as valid unless they match `nodata`. Start with `F32Stats::EMPTY` and use `stats = stats.merge(tile_stats)` to combine tiles for one band. The scanners use AVX2 on x86_64 and NEON on little-endian aarch64, with scalar fallbacks elsewhere. The AVX2 path fuses 1- and 3-band Predictor 3. `decode_f32_predictor3_to_planar_with_stats` uses `raw` as working storage, so `raw` is overwritten.
 
 ## SIMD status
 
