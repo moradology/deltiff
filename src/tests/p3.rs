@@ -1434,6 +1434,18 @@ fn cf64_misaligned_buffers_and_short_buffer_errors() {
 
 #[test]
 fn chunky_into_matches_in_place() {
+    let spps: &[usize] = if cfg!(miri) {
+        &[1, 3]
+    } else {
+        &[1, 2, 3, 4, 5, 7]
+    };
+    let widths: Vec<usize> = if cfg!(miri) {
+        vec![0, 1, 7, 16, 17, 33]
+    } else {
+        (0..=65)
+            .chain([127, 255, 256, 257, 511, 512, 513])
+            .collect()
+    };
     for width in [
         FloatWidth::F16,
         FloatWidth::F32,
@@ -1441,8 +1453,8 @@ fn chunky_into_matches_in_place() {
         FloatWidth::CF64,
     ] {
         for order in [ByteOrder::Little, ByteOrder::Big] {
-            for spp in [1, 2, 3, 4, 5, 7] {
-                for w in (0..=65).chain([127, 255, 256, 257, 511, 512, 513]) {
+            for &spp in spps {
+                for &w in &widths {
                     let layout = lay(w, 3, spp);
                     let codec = ChunkyRowCodec::new(layout, width, order);
                     let n = layout.float_byte_len(width);
