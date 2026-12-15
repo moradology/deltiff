@@ -13,6 +13,21 @@ Matrix: predictor 2 (8/16/32/64-bit) and 3 (binary16/32/64), `II`/`MM`, chunky a
 several widths (SIMD-sized and odd), multi-strip images with a short last strip, and random bit
 patterns (NaNs, infinities, subnormals, wraparound).
 
+`oracle/run.sh` requires a C compiler, `pkg-config`, and development files for the pinned
+libtiff and zlib. The script uses `pkg-config --cflags --libs libtiff-4 zlib` to build the helper.
+
+```sh
+# Ubuntu/Debian
+sudo apt-get install libtiff-dev zlib1g-dev pkg-config
+
+# macOS (Homebrew)
+brew install libtiff zlib pkgconf
+export PKG_CONFIG_PATH="$(brew --prefix zlib)/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+```
+
+Homebrew's `pkgconf` provides `pkg-config`. If the packaged libtiff version differs from the
+pin, build the pinned version from source and set `LIBTIFF_PREFIX` to its install directory.
+
 ```sh
 oracle/run.sh                              # system libtiff, must be exactly the pinned version
 LIBTIFF_PREFIX=/opt/libtiff oracle/run.sh  # libtiff built from source
