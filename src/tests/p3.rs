@@ -1431,3 +1431,89 @@ fn cf64_misaligned_buffers_and_short_buffer_errors() {
     );
     assert!(full_buf.iter().all(|&b| b == 0x88));
 }
+
+#[test]
+fn chunky_into_matches_in_place() {
+    for width in [
+        FloatWidth::F16,
+        FloatWidth::F32,
+        FloatWidth::F64,
+        FloatWidth::CF64,
+    ] {
+        for order in [ByteOrder::Little, ByteOrder::Big] {
+            for spp in [1, 2, 3, 4, 5, 7] {
+                for w in (0..=65).chain([127, 255, 256, 257, 511, 512, 513]) {
+                    let layout = lay(w, 3, spp);
+                    let codec = ChunkyRowCodec::new(layout, width, order);
+                    let n = layout.float_byte_len(width);
+                    let r = codec.row_bytes();
+                    let src = bytes(n + 3, 1234);
+                    let mut expected = src[1..=n].to_vec();
+                    dec_chunky(&mut expected, layout, width, order).unwrap();
+                    let mut scratch = vec![0xaa; r + 3];
+                    let mut dst = vec![0xcc; n + 3];
+                    decode_chunky_into(
+                        &src[1..],
+                        &mut dst[1..],
+                        layout,
+                        width,
+                        order,
+                        &mut scratch[1..],
+                    )
+                    .unwrap();
+                    assert_eq!(&dst[1..=n], expected);
+                    assert_eq!(dst[0], 0xcc);
+                    assert_eq!(&dst[n + 1..], &[0xcc; 2]);
+                    for y in 0..3 {
+                        let mut row = vec![0xdd; r + 2];
+                        codec
+                            .decode_row_into(&src[1 + y * r..], &mut row, &mut scratch[1..])
+                            .unwrap();
+                        assert_eq!(&row[..r], &expected[y * r..(y + 1) * r]);
+                        assert_eq!(&row[r..], &[0xdd; 2]);
+                    }
+                    assert_eq!(scratch[0], 0xaa);
+                    assert_eq!(&scratch[r + 1..], &[0xaa; 2]);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn chunky_into_validates_before_writing() {
+    let width = FloatWidth::CF64;
+    let order = ByteOrder::Big;
+    for height in [0, 2] {
+        let layout = lay(3, height, 3);
+        let codec = ChunkyRowCodec::new(layout, width, order);
+        let r = codec.row_bytes();
+        for single in [true, false] {
+            let n = if single { r } else { r * height };
+            for role in [BufferRole::Input, BufferRole::Output, BufferRole::Scratch] {
+                let needed = if role == BufferRole::Scratch { r } else { n };
+                if needed == 0 {
+                    continue;
+                }
+                let src = vec![1; n - usize::from(role == BufferRole::Input)];
+                let mut dst = vec![2; n - usize::from(role == BufferRole::Output)];
+                let mut scratch = vec![3; r - usize::from(role == BufferRole::Scratch)];
+                let result = if single {
+                    codec.decode_row_into(&src, &mut dst, &mut scratch)
+                } else {
+                    decode_chunky_into(&src, &mut dst, layout, width, order, &mut scratch)
+                };
+                assert_eq!(
+                    result,
+                    Err(Error::BufferTooSmall {
+                        buffer: role,
+                        needed,
+                        got: needed - 1
+                    })
+                );
+                assert!(dst.iter().all(|&b| b == 2));
+                assert!(scratch.iter().all(|&b| b == 3));
+            }
+        }
+    }
+}

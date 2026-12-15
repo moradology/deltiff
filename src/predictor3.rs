@@ -14,7 +14,7 @@
 //!
 //! # Whole-tile vs. row-wise streaming
 //!
-//! * Whole-tile: [`decode_to_planar`], [`decode_to_planar_in_place`], [`decode_chunky_in_place`],
+//! * Whole-tile: [`decode_to_planar`], [`decode_to_planar_in_place`], [`decode_chunky_into`], [`decode_chunky_in_place`],
 //!   [`encode_from_planar`], [`encode_chunky_in_place`].
 //! * Single-scanline: [`decode_row_to_planar`], [`decode_row_to_planar_in_place`],
 //!   [`decode_row_chunky_in_place`], [`encode_row_from_planar`], [`encode_row_chunky_in_place`],
@@ -32,7 +32,7 @@
 //!   ordinary row-major order.
 //! * **Typed** single-row buffers are band-planar for one scanline (`height = 1`): band `b` of
 //!   pixel `x` lives at `dst[b * width + x]` (total `width * samples_per_pixel` elements).
-//! * [`decode_chunky_in_place`], [`decode_row_chunky_in_place`], [`encode_chunky_in_place`],
+//! * [`decode_chunky_into`], [`decode_chunky_in_place`], [`decode_row_chunky_in_place`], [`encode_chunky_in_place`],
 //!   [`encode_row_chunky_in_place`], and [`ChunkyRowCodec`] instead work on raw TIFF **chunky**
 //!   bytes in the given [`ByteOrder`]: sample `b` of pixel `(x, y)` is the `B`-byte value at
 //!   `(y * width + x) * samples_per_pixel + b`.
@@ -43,7 +43,7 @@
 //! # Scratch memory
 //!
 //! [`decode_to_planar`], [`decode_row_to_planar`] (which leave their input intact),
-//! [`decode_chunky_in_place`], [`decode_row_chunky_in_place`], [`encode_from_planar`],
+//! [`decode_chunky_into`], [`decode_chunky_in_place`], [`decode_row_chunky_in_place`], [`encode_from_planar`],
 //! [`encode_row_from_planar`], [`encode_chunky_in_place`], and [`encode_row_chunky_in_place`]
 //! need one scanline of caller-supplied scratch, [`scratch_len`] bytes;
 //! [`decode_to_planar_in_place`] and [`decode_row_to_planar_in_place`] consume their input
@@ -256,7 +256,7 @@ impl FloatSample for u16 {
 }
 
 /// Number of scratch bytes [`decode_to_planar`], [`decode_row_to_planar`],
-/// [`decode_chunky_in_place`], [`decode_row_chunky_in_place`], [`encode_from_planar`],
+/// [`decode_chunky_into`], [`decode_chunky_in_place`], [`decode_row_chunky_in_place`], [`encode_from_planar`],
 /// [`encode_row_from_planar`], [`encode_chunky_in_place`], and [`encode_row_chunky_in_place`]
 /// need: one scanline, `width * samples_per_pixel * width.bytes()`.
 ///
@@ -535,6 +535,18 @@ fn decode_row_chunky<const B: usize>(
     simd: Option<SimdToken>,
 ) {
     scratch.copy_from_slice(row);
+    decode_chunky_from_scratch::<B>(row, scratch, spp, order, simd);
+}
+
+// The prefix sum spans plane boundaries and resets only at the start of a row.
+#[inline]
+fn decode_chunky_from_scratch<const B: usize>(
+    row: &mut [u8],
+    scratch: &mut [u8],
+    spp: usize,
+    order: ByteOrder,
+    simd: Option<SimdToken>,
+) {
     prefix_sum_bytes(scratch, spp, simd);
     let spr = row.len() / B;
     match B {
@@ -971,11 +983,64 @@ impl ChunkyRowCodec {
         self.row_bytes
     }
 
-    /// Scratch bytes required by [`Self::decode_row_in_place`] and [`Self::encode_row_in_place`].
+    /// Scratch bytes required by all encode and decode methods on this codec.
     #[inline]
     #[must_use]
     pub const fn scratch_len(&self) -> usize {
         self.row_bytes
+    }
+
+    /// Decode one immutable Predictor 3 scanline directly into chunky bytes in
+    /// [`Self::byte_order`]. Only the first [`Self::row_bytes`] bytes of each buffer are used.
+    ///
+    /// # Errors
+    /// Returns [`Error::BufferTooSmall`](crate::Error::BufferTooSmall) before writing
+    /// anything if any buffer is shorter than one scanline.
+    #[inline]
+    pub fn decode_row_into(&self, src: &[u8], dst: &mut [u8], scratch: &mut [u8]) -> Result<()> {
+        self.decode_rows_into(src, dst, scratch, self.row_bytes)
+    }
+
+    fn decode_rows_into(
+        &self,
+        src: &[u8],
+        dst: &mut [u8],
+        scratch: &mut [u8],
+        len: usize,
+    ) -> Result<()> {
+        check_len(BufferRole::Input, len, src.len())?;
+        check_len(BufferRole::Output, len, dst.len())?;
+        let scratch = take_row_scratch(scratch, self.row_bytes)?;
+        if len == 0 {
+            return Ok(());
+        }
+        let rows = src[..len]
+            .chunks_exact(self.row_bytes)
+            .zip(dst[..len].chunks_exact_mut(self.row_bytes));
+        match self.width {
+            FloatWidth::F16 => self.decode_rows::<2>(rows, scratch),
+            FloatWidth::F32 => self.decode_rows::<4>(rows, scratch),
+            FloatWidth::F64 => self.decode_rows::<8>(rows, scratch),
+            FloatWidth::CF64 => self.decode_rows::<16>(rows, scratch),
+        }
+        Ok(())
+    }
+
+    fn decode_rows<'a, const B: usize>(
+        &self,
+        rows: impl Iterator<Item = (&'a [u8], &'a mut [u8])>,
+        scratch: &mut [u8],
+    ) {
+        for (src, dst) in rows {
+            scratch.copy_from_slice(src);
+            decode_chunky_from_scratch::<B>(
+                dst,
+                scratch,
+                self.inner.spp,
+                self.order,
+                self.inner.simd,
+            );
+        }
     }
 
     /// Undo Predictor 3 in place on one scanline, yielding raw chunky bytes in `self.byte_order()`.
@@ -1278,6 +1343,31 @@ fn decode_chunky<const B: usize>(buf: &mut [u8], l: Layout, order: ByteOrder, sc
     for row in buf[..row_bytes * l.height()].chunks_exact_mut(row_bytes) {
         decode_row_chunky::<B>(row, scratch, l.samples_per_pixel(), order, simd);
     }
+}
+
+/// Decode an immutable Predictor 3 tile into raw chunky samples in `order`.
+///
+/// Uses one scanline of [`scratch_len`] bytes to reconstruct the byte planes, then
+/// interleaves them directly into `dst`. Both `src` and `dst` must hold at least
+/// `layout.float_byte_len(width)` bytes. For streaming, use [`ChunkyRowCodec::decode_row_into`].
+///
+/// # Errors
+/// Returns [`Error::BufferTooSmall`](crate::Error::BufferTooSmall) before writing
+/// anything if any buffer is too short, including scratch for a zero-height tile.
+pub fn decode_chunky_into(
+    src: &[u8],
+    dst: &mut [u8],
+    layout: Layout,
+    width: FloatWidth,
+    order: ByteOrder,
+    scratch: &mut [u8],
+) -> Result<()> {
+    ChunkyRowCodec::new(layout, width, order).decode_rows_into(
+        src,
+        dst,
+        scratch,
+        layout.float_byte_len(width),
+    )
 }
 
 /// Undo Predictor 3 in place on a tile, yielding raw **chunky** `width`-byte floating-point

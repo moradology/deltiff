@@ -39,3 +39,7 @@ undocumented_unsafe_blocks = "deny"
 [[bench]]
 name = "f32_stats"
 harness = false
+
+[[bench]]
+name = "chunky_into"
+harness = false

@@ -39,7 +39,7 @@ fn main() -> Result<(), deltiff::Error> {
 | Item | API |
 | :--- | :--- |
 | `predictor2` | `decode_in_place`, `encode_in_place`, `decode_row_in_place`, `encode_row_in_place`, `RowCodec` on chunky `&mut [u8]` (`SampleWidth::{One,Two,Four,Eight}`, either `ByteOrder`, any stride) |
-| `predictor3` | `decode_to_planar`, `decode_to_planar_in_place`, `decode_chunky_in_place`, `encode_from_planar`, `encode_chunky_in_place`, plus row-wise `decode_row_to_planar`, `decode_row_to_planar_in_place`, `decode_row_chunky_in_place`, `encode_row_from_planar`, `encode_row_chunky_in_place`, `RowCodec` (generic over `FloatSample`: `f32`, `f64`, `u16` binary16 bits), `ChunkyRowCodec`, `scratch_len` |
+| `predictor3` | `decode_to_planar`, `decode_to_planar_in_place`, `decode_chunky_into`, `decode_chunky_in_place`, `encode_from_planar`, `encode_chunky_in_place`, plus row-wise `decode_row_to_planar`, `decode_row_to_planar_in_place`, `decode_row_chunky_in_place`, `encode_row_from_planar`, `encode_row_chunky_in_place`, `RowCodec` (generic over `FloatSample`: `f32`, `f64`, `u16` binary16 bits), `ChunkyRowCodec`, `scratch_len` |
 | `shuffle` | `shuffle_bytes`, `unshuffle_bytes`, `shuffle_planes::<N>`, `unshuffle_planes::<N>`, hoisted `Codec` (exact lengths; AVX2 / NEON / wasm128 / L1-tiled kernels for 2/4/8) |
 | `stats` | `copy_f32_le_with_stats` (Predictor 1 / no predictor), `decode_f32_predictor2_with_stats` (single band, either `ByteOrder`), `decode_f32_predictor3_to_planar_with_stats` (any band count, per-band output slices and `F32Stats`) |
 | root | `F32Stats`, `Layout`, `TileDims`, `SampleWidth`, `FloatWidth`, `ByteOrder`, `BufferRole`, `Error`, `Result`, `f16_to_f32`, `f32_to_f16_bits` |
@@ -48,7 +48,9 @@ fn main() -> Result<(), deltiff::Error> {
 
 **Note on Predictor 3 layout:** typed Predictor 3 buffers are **band-planar** (`dst[band * width * height + y * width + x]`), not pixel-interleaved; `encode_chunky_in_place` and `decode_chunky_in_place` work on raw chunky TIFF bytes in an explicit `ByteOrder` instead. NaN payloads, signed zeros, and subnormals round-trip bit-exactly.
 
-**Scratch memory:** `decode_to_planar`, `decode_chunky_in_place`, `encode_from_planar`, and `encode_chunky_in_place` (and their row counterparts) take one scanline of caller-supplied scratch, `predictor3::scratch_len(layout, width)` bytes; the crate never allocates. Every buffer, scratch included, is validated before any work is done (also for zero-area layouts), and a short buffer is reported as `Error::BufferTooSmall { buffer, needed, got }` identifying the failing `BufferRole` with all outputs unmodified.
+For immutable Predictor 3 input, use `predictor3::decode_chunky_into(src, dst, layout, width, order, scratch)` or `ChunkyRowCodec::decode_row_into(src, dst, scratch)` to write directly into a separate chunky destination.
+
+**Scratch memory:** `decode_to_planar`, `decode_chunky_into`, `decode_chunky_in_place`, `encode_from_planar`, and `encode_chunky_in_place` (and their row counterparts) take one scanline of caller-supplied scratch, `predictor3::scratch_len(layout, width)` bytes; the crate never allocates. Every buffer, scratch included, is validated before any work is done (also for zero-area layouts), and a short buffer is reported as `Error::BufferTooSmall { buffer, needed, got }` identifying the failing `BufferRole` with all outputs unmodified.
 
 **Fused statistics:** the `stats` functions decode `f32` samples and, in the same pass, replace `NaN` and the optional `nodata` value with `f32::NAN` and accumulate an `F32Stats { any_valid, any_nodata, min, max }` over the remaining samples. They use AVX2 on x86_64 and NEON on little-endian aarch64, with scalar fallbacks elsewhere. The AVX2 path fuses 1- and 3-band Predictor 3. `decode_f32_predictor3_to_planar_with_stats` uses `raw` as working storage, so `raw` is overwritten.
 
