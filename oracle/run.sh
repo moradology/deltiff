@@ -26,7 +26,13 @@ trap 'rm -rf "$out"' EXIT
 # shellcheck disable=SC2046
 ${CC:-cc} -Wall -Wextra -O1 -o "$out/libtiff_oracle" oracle/libtiff_oracle.c \
   $(pkg-config --cflags --libs libtiff-4 zlib)
-echo "oracle: $("$out/libtiff_oracle" version | head -1)"
+banner="$("$out/libtiff_oracle" version | sed -n '1p')"
+runtime="${banner#LIBTIFF, Version }"
+if [[ "$runtime" == "$banner" || "$runtime" != "$want" ]]; then
+  echo "oracle: runtime TIFFGetVersion() reported '$banner', expected 'LIBTIFF, Version $want' (oracle/LIBTIFF_VERSION)" >&2
+  exit 1
+fi
+echo "oracle: $banner"
 
 DELTIFF_LIBTIFF_ORACLE="$out/libtiff_oracle" DELTIFF_ORACLE_REQUIRED=1 \
   cargo test --test libtiff_oracle -- --nocapture
