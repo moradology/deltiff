@@ -68,6 +68,12 @@ fn check<const N: usize>(input: Input) {
             op(src, &mut out[off..], N),
             Err(Error::LengthMismatch { .. })
         ));
+        if N > 1 && n > 0 {
+            assert!(matches!(
+                op(&src[..len - 1], &mut out[off..off + len - 1], N),
+                Err(Error::LengthMismatch { .. })
+            ));
+        }
     }
     planes[N - 1].push(0);
     let before = planes.clone();
@@ -86,9 +92,11 @@ fn check<const N: usize>(input: Input) {
     assert!(out.iter().all(|&v| v == 0xa5));
 }
 
-fuzz_target!(|input: Input| match input.size % 4 {
+fuzz_target!(|input: Input| match input.size % 6 {
     0 => check::<1>(input),
     1 => check::<2>(input),
     2 => check::<4>(input),
-    _ => check::<8>(input),
+    3 => check::<8>(input),
+    4 => check::<3>(input),
+    _ => check::<16>(input),
 });

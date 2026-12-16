@@ -15,7 +15,21 @@ struct Input {
     nodata: u8,
     big_endian: bool,
     offset: u8,
+    mode: u8,
+    edge: u8,
+    position: u16,
     bits: Vec<u32>,
+}
+
+fn verify_roundtrip(original: &[f32], decoded: &[f32]) {
+    assert_eq!(original.len(), decoded.len());
+    for (&v, &actual) in original.iter().zip(decoded) {
+        if v.is_nan() {
+            assert!(actual.is_nan());
+        } else {
+            assert_eq!(v.to_bits(), actual.to_bits());
+        }
+    }
 }
 
 fn verify(values: &[f32], decoded: &[f32], nodata: Option<f32>, got: F32Stats) {
@@ -60,7 +74,7 @@ fuzz_target!(|input: Input| {
     } else {
         ByteOrder::Little
     };
-    // Mix arbitrary payloads with frequent edge cases even for short fuzz inputs.
+    // Inject at most one edge per band so wide tiles can retain finite extrema.
     let edges = [
         f32::NAN,
         f32::INFINITY,
@@ -73,17 +87,23 @@ fuzz_target!(|input: Input| {
         -2.0,
     ];
     let mut bits = input.bits.into_iter().cycle();
-    let values: Vec<_> = (0..pixels * bands)
-        .map(|i| {
-            if i % 2 == 0
-                && let Some(b) = bits.next()
-            {
-                f32::from_bits(b)
-            } else {
-                edges[(i + off) % edges.len()]
-            }
-        })
-        .collect();
+    let position = usize::from(input.position) % pixels.max(1);
+    let edge = edges[usize::from(input.edge) % edges.len()];
+    let mut values = Vec::with_capacity(pixels * bands);
+    for _ in 0..bands {
+        for i in 0..pixels {
+            let v = f32::from_bits(bits.next().unwrap_or(i as u32));
+            let finite = if v.is_finite() { v } else { 1.0 };
+            values.push(match input.mode % 5 {
+                0 => v,
+                1 => finite,
+                2 => nodata.unwrap_or(f32::NAN),
+                3 => 0.0_f32.copysign(v),
+                _ if i == position => edge,
+                _ => finite,
+            });
+        }
+    }
 
     // Copy and Predictor 2 operate on one band at a time.
     let single = Layout::new(w, h, 1).unwrap();
@@ -117,6 +137,7 @@ fuzz_target!(|input: Input| {
                 }
             })
             .collect();
+        verify_roundtrip(band, &reference);
         verify(&reference, &dst, nodata, got);
     }
 
@@ -127,6 +148,7 @@ fuzz_target!(|input: Input| {
     predictor3::encode_from_planar(&values, layout, src, &mut scratch).unwrap();
     let mut reference = vec![0f32; values.len()];
     predictor3::decode_to_planar(src, layout, &mut reference, &mut scratch).unwrap();
+    verify_roundtrip(&values, &reference);
     let mut decoded = vec![vec![42.; pixels]; bands];
     let mut slices: Vec<_> = decoded.iter_mut().map(Vec::as_mut_slice).collect();
     let mut results = vec![F32Stats::EMPTY; bands];
