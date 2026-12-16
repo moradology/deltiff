@@ -1,205 +1,316 @@
-//! Compare all three fused decoders with an independent scalar reduction.
-use deltiff::{ByteOrder, F32Stats, Layout, SampleWidth, predictor2, predictor3, stats};
+//! Compare all three fused decoders with independently encoded samples and scalar reductions.
+use deltiff::{BufferRole, ByteOrder, Error, F32Stats, Layout, stats};
 
-fn check(input: &[f32], nodata: Option<f32>) {
-    let width = input.len() / 2;
-    let layout = Layout::new(width, 2, 1).unwrap();
-    let mut expected = F32Stats::EMPTY;
-    let normalized: Vec<_> = input
-        .iter()
-        .map(|&x| {
-            if x.is_nan() || Some(x) == nodata {
-                expected.any_nodata = true;
-                f32::NAN
-            } else {
-                expected.any_valid = true;
-                expected.min = expected.min.min(x);
-                expected.max = expected.max.max(x);
-                x
+fn cases() -> Vec<(usize, usize, Option<f32>)> {
+    // Pair widths, offsets and nodata settings under Miri instead of crossing
+    // them. Keep every band count, both rows and the 16/32-pixel tails.
+    if cfg!(miri) {
+        return vec![(1, 1, Some(f32::NAN)), (17, 2, Some(-9999.)), (33, 3, None)];
+    }
+    let mut cases = Vec::new();
+    for width in [1, 2, 3, 4, 7, 8, 9, 15, 16, 17, 31, 32, 33, 65, 513] {
+        for offset in 0..=3 {
+            for nodata in [
+                None,
+                Some(-9999.),
+                Some(f32::NAN),
+                Some(0.),
+                Some(f32::INFINITY),
+            ] {
+                cases.push((width, offset, nodata));
             }
-        })
-        .collect();
-    let verify = |got: &[f32], stat: F32Stats| {
-        assert_eq!(stat, expected);
-        for (&x, &y) in got.iter().zip(&normalized) {
+        }
+    }
+    cases
+}
+
+fn verify_band(
+    input: &[f32],
+    nodata: Option<f32>,
+    decoded: &[f32],
+    stats: F32Stats,
+    context: std::fmt::Arguments<'_>,
+) {
+    assert_eq!(decoded.len(), input.len());
+    let mut expected = F32Stats::EMPTY;
+    for (i, (&v, &got)) in input.iter().zip(decoded).enumerate() {
+        if v.is_nan() || Some(v) == nodata {
             assert!(
-                x.to_bits() == y.to_bits() || x.is_nan() && y.is_nan(),
-                "{x} != {y}"
+                got.is_nan(),
+                "{context} sample {i}: expected NaN, got {got}"
             );
+            expected.any_nodata = true;
+        } else {
+            assert_eq!(got.to_bits(), v.to_bits(), "{context} sample {i}");
+            expected.any_valid = true;
+            // f32::min/max and PartialEq don't distinguish zero signs reliably.
+            if v < expected.min || (v == 0.0 && expected.min == 0.0 && v.is_sign_negative()) {
+                expected.min = v;
+            }
+            if v > expected.max || (v == 0.0 && expected.max == 0.0 && v.is_sign_positive()) {
+                expected.max = v;
+            }
         }
-    };
+    }
+    assert_eq!(stats, expected, "{context}");
+    assert_eq!(stats.min.to_bits(), expected.min.to_bits(), "{context} min");
+    assert_eq!(stats.max.to_bits(), expected.max.to_bits(), "{context} max");
+}
+
+fn check_copy_and_p2(input: &[f32], width: usize, offset: usize, nodata: Option<f32>) {
+    let layout = Layout::new(width, input.len() / width, 1).unwrap();
     let mut dst = vec![42.; input.len()];
-    let raw: Vec<u8> = input.iter().flat_map(|x| x.to_le_bytes()).collect();
-    let stat = stats::copy_f32_le_with_stats(&raw, &mut dst, nodata).unwrap();
-    verify(&dst, stat);
+    let mut raw = vec![0xa5; offset];
+    raw.extend(input.iter().flat_map(|x| x.to_le_bytes()));
+    let stat = stats::copy_f32_le_with_stats(&raw[offset..], &mut dst, nodata).unwrap();
+    verify_band(
+        input,
+        nodata,
+        &dst,
+        stat,
+        format_args!("copy width={width} offset={offset} nodata={nodata:?}"),
+    );
 
-    let mut deltas = Vec::new();
-    for row in input.chunks_exact(width) {
-        let mut prev = 0;
-        for x in row {
-            deltas.extend(x.to_bits().wrapping_sub(prev).to_le_bytes());
-            prev = x.to_bits();
+    for order in [ByteOrder::Little, ByteOrder::Big] {
+        let mut deltas = vec![0xa5; offset];
+        for row in input.chunks_exact(width) {
+            let mut prev = 0;
+            for x in row {
+                let delta = x.to_bits().wrapping_sub(prev);
+                deltas.extend(match order {
+                    ByteOrder::Little => delta.to_le_bytes(),
+                    ByteOrder::Big => delta.to_be_bytes(),
+                });
+                prev = x.to_bits();
+            }
+        }
+        dst.fill(42.);
+        let stat = stats::decode_f32_predictor2_with_stats(
+            &deltas[offset..],
+            layout,
+            order,
+            nodata,
+            &mut dst,
+        )
+        .unwrap();
+        verify_band(
+            input,
+            nodata,
+            &dst,
+            stat,
+            format_args!("P2 {order} width={width} offset={offset} nodata={nodata:?}"),
+        );
+    }
+}
+
+fn check_p3(input: &[Vec<f32>], width: usize, offset: usize, nodata: Option<f32>) {
+    let bands = input.len();
+    let pixels = input[0].len();
+    let layout = Layout::new(width, pixels / width, bands).unwrap();
+    let mut raw = vec![0xa5; offset];
+    // P3 always stores MSB-first byte planes. The per-band differences
+    // continue across plane boundaries and restart only at the next row.
+    for row in (0..pixels).step_by(width) {
+        let mut prev = vec![0u8; bands];
+        for plane in 0..4 {
+            for i in row..row + width {
+                for (band, last) in input.iter().zip(&mut prev) {
+                    let byte = band[i].to_be_bytes()[plane];
+                    raw.push(byte.wrapping_sub(*last));
+                    *last = byte;
+                }
+            }
         }
     }
-    dst.fill(42.);
-    let stat = stats::decode_f32_predictor2_with_stats(
-        &deltas,
-        layout,
-        ByteOrder::Little,
-        nodata,
-        &mut dst,
-    )
-    .unwrap();
-    verify(&dst, stat);
 
-    let codec = predictor3::RowCodec::new(layout);
-    let mut encoded = vec![0; raw.len()];
-    for (row, bytes) in input
-        .chunks_exact(width)
-        .zip(encoded.chunks_exact_mut(width * 4))
-    {
-        codec
-            .encode_row_from_planar(row, bytes, &mut vec![0; width * 4])
-            .unwrap();
-    }
-    dst.fill(42.);
-    let mut stat = [F32Stats::EMPTY];
+    let mut dst = vec![vec![42.; pixels]; bands];
+    let mut slices: Vec<_> = dst.iter_mut().map(Vec::as_mut_slice).collect();
+    let mut stats = vec![F32Stats::EMPTY; bands];
     stats::decode_f32_predictor3_to_planar_with_stats(
-        &mut encoded,
+        &mut raw[offset..],
         layout,
         nodata,
-        &mut [&mut dst],
-        &mut stat,
+        &mut slices,
+        &mut stats,
     )
     .unwrap();
-    verify(&dst, stat[0]);
+    assert!(raw[..offset].iter().all(|&v| v == 0xa5));
+    for b in 0..bands {
+        verify_band(
+            &input[b],
+            nodata,
+            &dst[b],
+            stats[b],
+            format_args!("P3 width={width} offset={offset} nodata={nodata:?} band={b}/{bands}"),
+        );
+    }
 }
 
 #[test]
 fn signed_zero_extrema_survive_simd_lanes_and_scalar_tails() {
-    for width in [9, 16] {
-        let layout = Layout::new(width, 1, 1).unwrap();
+    for width in [9, 16, 33] {
         for first in [0.0f32, -0.0] {
             let mut input = vec![first; width];
             input[8..].fill(-first);
-            for order in [ByteOrder::Little, ByteOrder::Big] {
-                let mut deltas: Vec<_> = input
-                    .iter()
-                    .flat_map(|x| match order {
-                        ByteOrder::Little => x.to_le_bytes(),
-                        ByteOrder::Big => x.to_be_bytes(),
-                    })
-                    .collect();
-                predictor2::encode_in_place(&mut deltas, layout, SampleWidth::Four, order).unwrap();
-                let mut dst = vec![0.0; width];
-                let stat =
-                    stats::decode_f32_predictor2_with_stats(&deltas, layout, order, None, &mut dst)
-                        .unwrap();
-                assert_eq!(stat.min.to_bits(), (-0.0f32).to_bits());
-                assert_eq!(stat.max.to_bits(), 0.0f32.to_bits());
-                assert!(
-                    dst.iter()
-                        .zip(&input)
-                        .all(|(x, y)| x.to_bits() == y.to_bits())
-                );
-            }
+            check_copy_and_p2(&input, width, 1, None);
+            check_p3(std::slice::from_ref(&input), width, 1, None);
+            check_p3(
+                &[input, vec![first; width], vec![-first; width]],
+                width,
+                1,
+                None,
+            );
         }
     }
 }
 
 #[test]
 fn reductions_match_scalar_across_row_boundaries_and_simd_tails() {
-    for width in [1, 3, 4, 7, 8, 9, 15, 16, 17, 31, 65, 513] {
+    for (width, offset, nodata) in cases() {
         for values in [
             &[f32::NAN, -9999.][..],
             &[0., -0., -9999., 2., f32::NAN, -5., 12.],
-            &[f32::INFINITY, -3., f32::NEG_INFINITY, 0., f32::from_bits(1)],
+            &[
+                f32::INFINITY,
+                -3.,
+                f32::NEG_INFINITY,
+                0.,
+                f32::from_bits(1),
+                f32::from_bits(0x8000_0001),
+            ],
         ] {
             let input: Vec<_> = values.iter().copied().cycle().take(2 * width).collect();
-            for nodata in [None, Some(-9999.), Some(f32::NAN)] {
-                check(&input, nodata);
-            }
+            check_copy_and_p2(&input, width, offset, nodata);
+            check_p3(std::slice::from_ref(&input), width, offset, nodata);
         }
     }
 }
 
 #[test]
 fn multiband_predictor3_to_planar_with_stats_matches_scalar_reference() {
-    for bands in [2usize, 3, 4, 5] {
-        for width in [1usize, 3, 7, 16, 17, 33] {
-            let height = 2usize;
-            let pixels = width * height;
-            let layout = Layout::new(width, height, bands).unwrap();
-            let nodata = Some(-9999.0_f32);
+    for (width, offset, nodata) in cases() {
+        // Give the three AVX2 outputs distinct ranges and validity flags.
+        // The last sample in band 1 is the maximum, even in a scalar tail.
+        let input: Vec<Vec<f32>> = (0..5)
+            .map(|b| {
+                (0..2 * width)
+                    .map(|i| match b {
+                        0 => [
+                            f32::NAN,
+                            -9999.,
+                            f32::INFINITY,
+                            f32::NEG_INFINITY,
+                            -0.,
+                            f32::from_bits(1),
+                            i as f32 + 1.5,
+                        ][i % 7],
+                        1 => f32::from_bits(0x3f01_0203 + i as u32 * 0x101),
+                        2 => [f32::from_bits(0x7fc0_1234), -9999.][i % 2],
+                        3 => [0., -0., f32::from_bits(1), f32::from_bits(0x8000_0001)][i % 4],
+                        _ => -(i as f32) - 0.25,
+                    })
+                    .collect()
+            })
+            .collect();
+        for bands in 1..=5 {
+            check_p3(&input[..bands], width, offset, nodata);
+        }
+    }
+}
 
-            let mut expected_planar = vec![vec![0.0_f32; pixels]; bands];
-            let mut expected_stats = vec![F32Stats::EMPTY; bands];
-            let mut interleaved = vec![0.0_f32; pixels * bands];
-            for y in 0..height {
-                for x in 0..width {
-                    let px = y * width + x;
-                    for b in 0..bands {
-                        let v = match (px + b * 3) % 7 {
-                            0 => -9999.0_f32,
-                            1 => f32::NAN,
-                            2 => -0.0_f32,
-                            3 => f32::INFINITY,
-                            _ => (px as f32) * 0.5 - (b as f32) * 10.0,
-                        };
-                        interleaved[px * bands + b] = v;
-                        if v.is_nan() || Some(v) == nodata {
-                            expected_stats[b].any_nodata = true;
-                            expected_planar[b][px] = f32::NAN;
-                        } else {
-                            expected_stats[b].any_valid = true;
-                            expected_stats[b].min = expected_stats[b].min.min(v);
-                            expected_stats[b].max = expected_stats[b].max.max(v);
-                            expected_planar[b][px] = v;
-                        }
-                    }
-                }
-            }
-
-            let row_bytes = width * bands * 4;
-            let mut encoded: Vec<u8> = interleaved.iter().flat_map(|v| v.to_le_bytes()).collect();
-            let codec = predictor3::RowCodec::new(layout);
-            let mut scratch = vec![0u8; row_bytes];
-            for row_out in encoded.chunks_exact_mut(row_bytes) {
-                codec
-                    .encode_row_chunky_in_place(
-                        row_out,
-                        deltiff::FloatWidth::F32,
-                        ByteOrder::Little,
-                        &mut scratch,
-                    )
-                    .unwrap();
-            }
-
-            let mut dst_bufs = vec![vec![42.0_f32; pixels]; bands];
-            let mut dst_slices: Vec<&mut [f32]> =
-                dst_bufs.iter_mut().map(Vec::as_mut_slice).collect();
-            let mut got_stats = vec![F32Stats::EMPTY; bands];
+#[test]
+fn empty_decodes_return_empty_stats() {
+    assert_eq!(
+        stats::copy_f32_le_with_stats(&[], &mut [], None),
+        Ok(F32Stats::EMPTY)
+    );
+    let mut prior = F32Stats::EMPTY;
+    prior.any_nodata = true;
+    for (w, h) in [(0, 0), (0, 2), (17, 0)] {
+        let layout = Layout::new(w, h, 1).unwrap();
+        for order in [ByteOrder::Little, ByteOrder::Big] {
+            assert_eq!(
+                stats::decode_f32_predictor2_with_stats(&[], layout, order, None, &mut []),
+                Ok(F32Stats::EMPTY)
+            );
+        }
+        for bands in 1..=5 {
+            let mut dst: Vec<&mut [f32]> = (0..bands).map(|_| &mut [][..]).collect();
+            let mut got = vec![prior; bands + 1];
             stats::decode_f32_predictor3_to_planar_with_stats(
-                &mut encoded,
-                layout,
-                nodata,
-                &mut dst_slices,
-                &mut got_stats,
+                &mut [],
+                Layout::new(w, h, bands).unwrap(),
+                None,
+                &mut dst,
+                &mut got,
             )
             .unwrap();
-
-            assert_eq!(got_stats, expected_stats, "bands={bands} width={width}");
-            for b in 0..bands {
-                for px in 0..pixels {
-                    let g = dst_bufs[b][px];
-                    let e = expected_planar[b][px];
-                    assert!(
-                        g.to_bits() == e.to_bits() || (g.is_nan() && e.is_nan()),
-                        "bands={bands} width={width} b={b} px={px}: {g} != {e}"
-                    );
-                }
-            }
+            assert_eq!(got[..bands], vec![F32Stats::EMPTY; bands]);
+            assert_eq!(got[bands], prior);
         }
+    }
+}
+
+fn short(buffer: BufferRole, needed: usize, got: usize) -> Error {
+    Error::BufferTooSmall {
+        buffer,
+        needed,
+        got,
+    }
+}
+
+#[test]
+fn copy_and_predictor2_reject_short_buffers_before_writing() {
+    let mut dst = [42.; 2];
+    let layout = Layout::new(2, 1, 1).unwrap();
+    let short_src = Err(short(BufferRole::Input, 8, 7));
+    assert_eq!(
+        stats::copy_f32_le_with_stats(&[0; 7], &mut dst, None),
+        short_src
+    );
+    for order in [ByteOrder::Little, ByteOrder::Big] {
+        assert_eq!(
+            stats::decode_f32_predictor2_with_stats(&[0; 7], layout, order, None, &mut dst),
+            short_src
+        );
+        assert_eq!(
+            stats::decode_f32_predictor2_with_stats(&[0; 8], layout, order, None, &mut dst[..1]),
+            Err(short(BufferRole::Output, 2, 1))
+        );
+    }
+    assert_eq!(dst, [42.; 2]);
+}
+
+#[test]
+fn predictor3_rejects_short_buffers_before_mutating_any_band() {
+    let layout = Layout::new(3, 1, 2).unwrap();
+    let mut prior = F32Stats::EMPTY;
+    prior.any_nodata = true;
+    for (bytes, bands, last_len, slots, error) in [
+        (23, 2, 3, 2, short(BufferRole::Input, 24, 23)),
+        (24, 1, 3, 2, short(BufferRole::Output, 2, 1)),
+        (24, 2, 3, 1, short(BufferRole::Output, 2, 1)),
+        (24, 2, 2, 2, short(BufferRole::Output, 3, 2)),
+    ] {
+        let mut raw = [0xa5; 24];
+        let mut first = [42.; 3];
+        let mut last = [43.; 3];
+        let mut dst = [&mut first[..], &mut last[..last_len]];
+        let mut got = [prior; 2];
+        assert_eq!(
+            stats::decode_f32_predictor3_to_planar_with_stats(
+                &mut raw[..bytes],
+                layout,
+                None,
+                &mut dst[..bands],
+                &mut got[..slots],
+            ),
+            Err(error)
+        );
+        assert_eq!(raw, [0xa5; 24]);
+        assert_eq!(first, [42.; 3]);
+        assert_eq!(last, [43.; 3]);
+        assert_eq!(got, [prior; 2]);
     }
 }
 
@@ -227,7 +338,7 @@ fn multiband_predictor3_stats_accepts_max_width_zero_height_layout() {
 
 #[test]
 fn predictor2_stats_rejects_multiband_with_unsupported_samples_per_pixel() {
-    for spp in [2usize, 3, 4] {
+    for spp in 2..=5 {
         let layout = Layout::new(2, 1, spp).unwrap();
         let src = vec![0u8; 2 * spp * 4];
         let mut dst = vec![0.0f32; 2 * spp];
@@ -239,7 +350,7 @@ fn predictor2_stats_rejects_multiband_with_unsupported_samples_per_pixel() {
             &mut dst,
         )
         .unwrap_err();
-        assert_eq!(err, deltiff::Error::UnsupportedSamplesPerPixel { got: spp });
+        assert_eq!(err, Error::UnsupportedSamplesPerPixel { got: spp });
     }
 }
 

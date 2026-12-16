@@ -100,12 +100,12 @@ jobs:
         env:
           RUSTFLAGS: -C target-feature=+simd128
       - name: Test under wasmtime (simd128)
-        run: cargo test --lib --target wasm32-wasip1
+        run: cargo test --lib --test f32_stats --target wasm32-wasip1
         env:
           RUSTFLAGS: -C target-feature=+simd128
           CARGO_TARGET_WASM32_WASIP1_RUNNER: wasmtime
       - name: Test under wasmtime (scalar control)
-        run: cargo test --lib --target wasm32-wasip1
+        run: cargo test --lib --test f32_stats --target wasm32-wasip1
         env:
           CARGO_TARGET_WASM32_WASIP1_RUNNER: wasmtime
 
@@ -133,7 +133,7 @@ jobs:
           components: miri
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - name: Miri (scalar path)
-        run: cargo miri test --lib
+        run: cargo miri test --lib --test f32_stats
         env:
           RUSTFLAGS: --cfg deltiff_force_scalar
 
