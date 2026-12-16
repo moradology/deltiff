@@ -29,5 +29,19 @@ test = false
 doc = false
 bench = false
 
+[[bin]]
+name = "shuffle_layout"
+path = "fuzz_targets/shuffle_layout.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fused_stats"
+path = "fuzz_targets/fused_stats.rs"
+test = false
+doc = false
+bench = false
+
 [profile.release]
 debug = 1
