@@ -20,7 +20,7 @@ jobs:
   libtiff:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
@@ -30,7 +30,7 @@ jobs:
         run: echo "version=$(tr -d '[:space:]' < oracle/LIBTIFF_VERSION)" >> "$GITHUB_OUTPUT"
       - name: Cache libtiff build
         id: cache
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/libtiff
           key: libtiff-v2-${{ steps.pin.outputs.version }}-${{ runner.os }}-${{ runner.arch }}
@@ -63,7 +63,7 @@ jobs:
         env:
           RESULT: ${{ needs.libtiff.result }}
         run: test "$RESULT" = success
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
