@@ -162,7 +162,7 @@ jobs:
         with:
           baseline-rev: ${{ github.event.pull_request.base.sha }}
 
-  # Short cargo-fuzz smoke run of both targets on AVX2 and NEON, seeded from fuzz/seeds/.
+  # Short cargo-fuzz smoke run of all targets on AVX2 and NEON.
   fuzz:
     strategy:
       fail-fast: false
@@ -188,6 +188,10 @@ jobs:
         run: |
           mkdir -p fuzz/corpus/p3_planes
           cargo fuzz run --target $(rustc -vV | awk '/^host:/{print $2}') p3_planes fuzz/corpus/p3_planes fuzz/seeds/p3_planes -- -max_total_time=60
+      - name: Fuzz shuffle_layout (60s)
+        run: cargo fuzz run --target $(rustc -vV | awk '/^host:/{print $2}') shuffle_layout -- -max_total_time=60
+      - name: Fuzz fused_stats (60s)
+        run: cargo fuzz run --target $(rustc -vV | awk '/^host:/{print $2}') fused_stats -- -max_total_time=60
       - name: Upload crash artifacts
         if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
