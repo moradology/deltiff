@@ -56,7 +56,7 @@
 //!
 //! Prefix-sum vectorizes strides 1, 3 and 4 (AVX2 / NEON / wasm128). Unshuffle vectorizes
 //! single-band `f32`, `f64` and binary16 (`u16`) across AVX2 / NEON / wasm128, 3-band `f32`
-//! on AVX2 / NEON, 4-band `f32` on NEON, and chunky byte unshuffle via AVX2 / wasm128 / L1-tiled
+//! on AVX2 / NEON, 4-band `f32` on NEON, and chunky byte unshuffle via AVX2 / NEON / wasm128 / L1-tiled
 //! loops. Encoding vectorizes byte-plane shuffle (`f32` on AVX2 / NEON; `f16` and `f64` on NEON)
 //! and horizontal differencing (AVX2 / NEON). All other shapes use scalar code with identical
 //! results.

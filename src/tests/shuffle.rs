@@ -269,3 +269,51 @@ fn unshuffle_simd_misaligned_subslices_match_scalar_and_preserve_guards() {
         }
     }
 }
+
+#[test]
+fn split_unshuffle_matches_scalar_in_both_predictor_byte_orders() {
+    use crate::ByteOrder;
+
+    fn check<const N: usize>(count: usize) {
+        let src: [Vec<u8>; N] = core::array::from_fn(|k| bytes(count + k + 1, (k + 1) as u64));
+        for order in [ByteOrder::Big, ByteOrder::Little] {
+            // Predictor 3 stores the most significant plane first.
+            let planes: [&[u8]; N] = core::array::from_fn(|k| {
+                let p = match order {
+                    ByteOrder::Big => k,
+                    ByteOrder::Little => N - 1 - k,
+                };
+                &src[p][p + 1..]
+            });
+            let end = 3 + count * N;
+            let mut expected = vec![0xa5; end + 17];
+            let mut actual = expected.clone();
+            Codec::scalar()
+                .unshuffle_planes(planes, &mut expected[3..end])
+                .unwrap();
+            Codec::new()
+                .unshuffle_planes(planes, &mut actual[3..end])
+                .unwrap();
+            assert_eq!(actual, expected, "width={N} count={count} order={order:?}");
+            #[cfg(all(
+                target_arch = "aarch64",
+                target_feature = "neon",
+                not(deltiff_force_scalar)
+            ))]
+            {
+                actual[3..end].fill(0);
+                crate::shuffle::simd_neon::unshuffle(planes, &mut actual[3..end]);
+                assert_eq!(
+                    actual, expected,
+                    "NEON width={N} count={count} order={order:?}"
+                );
+            }
+        }
+    }
+
+    for count in [0, 1, 2, 3, 7, 8, 15, 16, 17, 31, 32, 33, 63, 64, 65, 257] {
+        check::<2>(count);
+        check::<4>(count);
+        check::<8>(count);
+    }
+}
