@@ -35,10 +35,7 @@ fn verify_band(
     let mut expected = F32Stats::EMPTY;
     for (i, (&v, &got)) in input.iter().zip(decoded).enumerate() {
         if v.is_nan() || Some(v) == nodata {
-            assert!(
-                got.is_nan(),
-                "{context} sample {i}: expected NaN, got {got}"
-            );
+            assert_eq!(got.to_bits(), f32::NAN.to_bits(), "{context} sample {i}");
             expected.any_nodata = true;
         } else {
             assert_eq!(got.to_bits(), v.to_bits(), "{context} sample {i}");
@@ -176,6 +173,29 @@ fn masked_lanes_preserve_raw_predictor_carry() {
             1,
             nodata,
         );
+    }
+}
+
+#[test]
+fn invalid_rows_preserve_a_single_valid_tail() {
+    for width in [9, 17, 33] {
+        let invalid: Vec<_> = [f32::from_bits(0xff80_0042), -9999.]
+            .into_iter()
+            .cycle()
+            .take(3 * width)
+            .collect();
+        for value in [-9999., f32::INFINITY, f32::NEG_INFINITY, -0.] {
+            let mut input = invalid.clone();
+            input[2 * width - 1] = value;
+            check_copy_and_p2(&input, width, 1, Some(-9999.));
+            check_p3(std::slice::from_ref(&input), width, 1, Some(-9999.));
+            check_p3(
+                &[invalid.clone(), input, invalid.clone()],
+                width,
+                1,
+                Some(-9999.),
+            );
+        }
     }
 }
 
