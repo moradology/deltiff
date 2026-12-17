@@ -769,6 +769,75 @@ mod simd_f32 {
     }
 }
 
+#[cfg(all(
+    target_arch = "wasm32",
+    target_feature = "simd128",
+    not(deltiff_force_scalar)
+))]
+mod wasm_f32 {
+    use super::F32Stats;
+    use core::arch::wasm32::*;
+
+    // Copy is a single little-endian row. Predictor 2 resets its carry per row.
+    pub(super) fn run<const P2: bool, const BIG: bool>(
+        src: &[u8],
+        dst: &mut [f32],
+        width: usize,
+        nodata: Option<f32>,
+    ) -> F32Stats {
+        let mut stats = F32Stats::EMPTY;
+        let mut lo = f32x4_splat(f32::INFINITY);
+        let mut hi = f32x4_splat(f32::NEG_INFINITY);
+        let nan = f32x4_splat(f32::NAN);
+        let sentinel = f32x4_splat(nodata.unwrap_or(f32::NAN));
+        let mut invalid = u32x4_splat(0);
+        let mut valid = u32x4_splat(0);
+
+        for (bytes, row) in src.chunks_exact(width * 4).zip(dst.chunks_exact_mut(width)) {
+            let mut carry = u32x4_splat(0);
+            let (blocks, rest) = bytes.as_chunks::<16>();
+            let (out, tail) = row.as_chunks_mut::<4>();
+            for (block, slots) in blocks.iter().zip(out) {
+                // SAFETY: each block contains 16 bytes and v128_load permits unaligned access.
+                let mut v = unsafe { v128_load(block.as_ptr().cast()) };
+                if BIG {
+                    v = i8x16_shuffle::<3, 2, 1, 0, 7, 6, 5, 4, 11, 10, 9, 8, 15, 14, 13, 12>(v, v);
+                }
+                if P2 {
+                    v = crate::simd::decode::p2_f32_prefix(v, &mut carry);
+                }
+
+                let mask = v128_or(f32x4_ne(v, v), f32x4_eq(v, sentinel));
+                invalid = v128_or(invalid, mask);
+                valid = v128_or(valid, v128_not(mask));
+                // Wasm min/max order signed zeros but propagate NaNs. Keep the
+                // previous extrema in masked lanes before either operation.
+                lo = f32x4_min(lo, v128_bitselect(lo, v, mask));
+                hi = f32x4_max(hi, v128_bitselect(hi, v, mask));
+                // SAFETY: four writable f32 slots, with no alignment requirement.
+                unsafe { v128_store(slots.as_mut_ptr().cast(), v128_bitselect(nan, v, mask)) };
+            }
+            let mut acc = u32x4_extract_lane::<0>(carry);
+            for (&bytes, slot) in rest.as_chunks::<4>().0.iter().zip(tail) {
+                let bits = if BIG {
+                    u32::from_be_bytes(bytes)
+                } else {
+                    u32::from_le_bytes(bytes)
+                };
+                acc = if P2 { acc.wrapping_add(bits) } else { bits };
+                *slot = stats.record_checked(f32::from_bits(acc), nodata);
+            }
+        }
+        stats.any_valid |= v128_any_true(valid);
+        stats.any_nodata |= v128_any_true(invalid);
+        stats.merge_extrema(f32x4_extract_lane::<0>(lo), f32x4_extract_lane::<0>(hi));
+        stats.merge_extrema(f32x4_extract_lane::<1>(lo), f32x4_extract_lane::<1>(hi));
+        stats.merge_extrema(f32x4_extract_lane::<2>(lo), f32x4_extract_lane::<2>(hi));
+        stats.merge_extrema(f32x4_extract_lane::<3>(lo), f32x4_extract_lane::<3>(hi));
+        stats
+    }
+}
+
 /// Copy little-endian `f32` samples from `src` to `dst`, normalizing `nodata`/`NaN` to `f32::NAN`
 /// and accumulating [`F32Stats`] in a single SIMD pass.
 pub fn copy_f32_le_with_stats(
@@ -798,6 +867,18 @@ pub fn copy_f32_le_with_stats(
         // SAFETY: `target_feature = "neon"` is enabled and `src.len() >= dst.len() * 4`.
         return Ok(unsafe { simd_f32::copy_f32_le_with_stats(src, dst, finite_nodata) });
     }
+
+    #[cfg(all(
+        target_arch = "wasm32",
+        target_feature = "simd128",
+        not(deltiff_force_scalar)
+    ))]
+    return Ok(wasm_f32::run::<false, false>(
+        src,
+        dst,
+        dst.len(),
+        finite_nodata,
+    ));
 
     #[allow(unreachable_code)]
     {
@@ -837,14 +918,18 @@ pub fn decode_f32_predictor2_with_stats(
     }
 
     let w = layout.width();
-    let h = layout.height();
-
     if order == ByteOrder::Little {
         #[cfg(all(target_arch = "x86_64", not(deltiff_force_scalar)))]
         if has_avx2() {
             // SAFETY: `has_avx2()` verified AVX2 and lengths checked above.
             return Ok(unsafe {
-                simd_f32::decode_p2_f32_le(src, w, h, &mut dst[..pixels], finite_nodata)
+                simd_f32::decode_p2_f32_le(
+                    src,
+                    w,
+                    layout.height(),
+                    &mut dst[..pixels],
+                    finite_nodata,
+                )
             });
         }
         #[cfg(all(
@@ -856,26 +941,47 @@ pub fn decode_f32_predictor2_with_stats(
         {
             // SAFETY: `target_feature = "neon"` is enabled and lengths checked above.
             return Ok(unsafe {
-                simd_f32::decode_p2_f32_le(src, w, h, &mut dst[..pixels], finite_nodata)
+                simd_f32::decode_p2_f32_le(
+                    src,
+                    w,
+                    layout.height(),
+                    &mut dst[..pixels],
+                    finite_nodata,
+                )
             });
         }
     }
 
-    let mut stats = F32Stats::EMPTY;
-    for y in 0..h {
-        let mut acc = 0u32;
-        for x in 0..w {
-            let off = (y * w + x) * 4;
-            let bytes = [src[off], src[off + 1], src[off + 2], src[off + 3]];
-            let delta = match order {
-                ByteOrder::Little => u32::from_le_bytes(bytes),
-                ByteOrder::Big => u32::from_be_bytes(bytes),
-            };
-            acc = acc.wrapping_add(delta);
-            dst[y * w + x] = stats.record_checked(f32::from_bits(acc), finite_nodata);
+    #[cfg(all(
+        target_arch = "wasm32",
+        target_feature = "simd128",
+        not(deltiff_force_scalar)
+    ))]
+    return Ok(match order {
+        ByteOrder::Little => {
+            wasm_f32::run::<true, false>(src, &mut dst[..pixels], w, finite_nodata)
         }
+        ByteOrder::Big => wasm_f32::run::<true, true>(src, &mut dst[..pixels], w, finite_nodata),
+    });
+
+    #[allow(unreachable_code)]
+    {
+        let mut stats = F32Stats::EMPTY;
+        for y in 0..layout.height() {
+            let mut acc = 0u32;
+            for x in 0..w {
+                let off = (y * w + x) * 4;
+                let bytes = [src[off], src[off + 1], src[off + 2], src[off + 3]];
+                let delta = match order {
+                    ByteOrder::Little => u32::from_le_bytes(bytes),
+                    ByteOrder::Big => u32::from_be_bytes(bytes),
+                };
+                acc = acc.wrapping_add(delta);
+                dst[y * w + x] = stats.record_checked(f32::from_bits(acc), finite_nodata);
+            }
+        }
+        Ok(stats)
     }
-    Ok(stats)
 }
 
 /// Row-wise `f32` Predictor 3 decode directly into planar per-band slices + [`F32Stats`].
