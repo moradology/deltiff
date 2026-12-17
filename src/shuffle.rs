@@ -16,7 +16,7 @@
 //! Lengths are checked exactly before anything is written: mismatches return
 //! [`Error::LengthMismatch`], and `elem_size == 0` returns [`Error::ZeroElementSize`].
 //!
-//! `N` / `elem_size` of 2, 4 and 8 dispatch to dedicated kernels: AVX2 (`x86_64`), wasm
+//! `N` / `elem_size` of 2, 4 and 8 dispatch to dedicated kernels: AVX2, NEON, wasm
 //! `simd128` (`wasm32`), and L1-tiled auto-vectorized safe Rust for unshuffle; AVX2 / NEON for
 //! shuffle. Any other element width uses a portable scalar loop; `N == 0` fails to compile.
 //!
@@ -43,6 +43,19 @@
 
 use crate::rows::{SimdToken, shuffle2_msb_first, shuffle4_msb_first, shuffle8_msb_first};
 use crate::{Error, Result};
+
+#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+pub(crate) mod simd_neon;
+
+/// Finish a partial tile in memory byte order on every backend.
+#[inline]
+fn unshuffle_tail<const N: usize>(planes: [&[u8]; N], dst: &mut [u8], start: usize) {
+    for (j, out) in dst.as_chunks_mut::<N>().0.iter_mut().enumerate() {
+        for k in 0..N {
+            out[k] = planes[k][start + j];
+        }
+    }
+}
 
 // ---------------------------------------------------------------------------
 // AVX2 unshuffle kernels (x86_64)
@@ -81,16 +94,7 @@ mod avx2 {
         }
 
         let done = n_chunks * 32;
-        for (j, out) in dst[done * 2..count * 2]
-            .as_chunks_mut::<2>()
-            .0
-            .iter_mut()
-            .enumerate()
-        {
-            let i = done + j;
-            out[0] = p0[i];
-            out[1] = p1[i];
-        }
+        super::unshuffle_tail([p0, p1], &mut dst[done * 2..count * 2], done);
     }
 
     /// AVX2 4-byte unshuffle: interleaves 4 byte planes into `dst[..count * 4]`.
@@ -152,18 +156,7 @@ mod avx2 {
         }
 
         let done = n_chunks * 32;
-        for (j, out) in dst[done * 4..count * 4]
-            .as_chunks_mut::<4>()
-            .0
-            .iter_mut()
-            .enumerate()
-        {
-            let i = done + j;
-            out[0] = p0[i];
-            out[1] = p1[i];
-            out[2] = p2[i];
-            out[3] = p3[i];
-        }
+        super::unshuffle_tail([p0, p1, p2, p3], &mut dst[done * 4..count * 4], done);
     }
 
     /// AVX2 8-byte unshuffle: interleaves 8 byte planes into `dst[..count * 8]`.
@@ -242,17 +235,7 @@ mod avx2 {
         }
 
         let done = n_chunks * 32;
-        for (j, out) in dst[done * 8..count * 8]
-            .as_chunks_mut::<8>()
-            .0
-            .iter_mut()
-            .enumerate()
-        {
-            let i = done + j;
-            for b in 0..8 {
-                out[b] = planes[b][i];
-            }
-        }
+        super::unshuffle_tail(planes, &mut dst[done * 8..count * 8], done);
     }
 }
 
@@ -312,6 +295,10 @@ fn pack_8_tile<const T: usize>(planes: [&[u8; T]; 8], out: &mut [u64; T]) {
 /// Interleave two byte planes (`p0`, `p1`) of length `count` into `dst[..count * 2]`.
 #[inline]
 pub(crate) fn unshuffle_planes_2(p0: &[u8], p1: &[u8], dst: &mut [u8], simd: Option<SimdToken>) {
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    if simd.is_some() {
+        return simd_neon::unshuffle([p0, p1], dst);
+    }
     #[cfg(target_arch = "x86_64")]
     if simd.is_some() {
         // SAFETY: `SimdToken` proves AVX2 support on this CPU.
@@ -353,16 +340,7 @@ pub(crate) fn unshuffle_planes_2(p0: &[u8], p1: &[u8], dst: &mut [u8], simd: Opt
     }
     let _ = simd;
 
-    for (j, out) in dst[i * 2..count * 2]
-        .as_chunks_mut::<2>()
-        .0
-        .iter_mut()
-        .enumerate()
-    {
-        let idx = i + j;
-        out[0] = p0[idx];
-        out[1] = p1[idx];
-    }
+    unshuffle_tail([p0, p1], &mut dst[i * 2..count * 2], i);
 }
 
 /// Interleave four byte planes (`p0..p3`) of length `count` into `dst[..count * 4]`.
@@ -375,6 +353,10 @@ pub(crate) fn unshuffle_planes_4(
     dst: &mut [u8],
     simd: Option<SimdToken>,
 ) {
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    if simd.is_some() {
+        return simd_neon::unshuffle([p0, p1, p2, p3], dst);
+    }
     #[cfg(target_arch = "x86_64")]
     if simd.is_some() {
         // SAFETY: `SimdToken` proves AVX2 support on this CPU.
@@ -433,18 +415,7 @@ pub(crate) fn unshuffle_planes_4(
             }
             i += 16;
         }
-        for (j, out) in dst[i * 4..count * 4]
-            .as_chunks_mut::<4>()
-            .0
-            .iter_mut()
-            .enumerate()
-        {
-            let idx = i + j;
-            out[0] = p0[idx];
-            out[1] = p1[idx];
-            out[2] = p2[idx];
-            out[3] = p3[idx];
-        }
+        unshuffle_tail([p0, p1, p2, p3], &mut dst[i * 4..count * 4], i);
         return;
     }
     let _ = simd;
@@ -466,18 +437,16 @@ pub(crate) fn unshuffle_planes_4(
     }
 
     let done = dst_tiles.len() * T;
-    for (j, out) in dst_rem.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-        let idx = done + j;
-        out[0] = p0[idx];
-        out[1] = p1[idx];
-        out[2] = p2[idx];
-        out[3] = p3[idx];
-    }
+    unshuffle_tail([p0, p1, p2, p3], dst_rem, done);
 }
 
 /// Interleave eight byte planes (`planes[0..8]`) of length `count` into `dst[..count * 8]`.
 #[inline]
 pub(crate) fn unshuffle_planes_8(planes: [&[u8]; 8], dst: &mut [u8], simd: Option<SimdToken>) {
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    if simd.is_some() {
+        return simd_neon::unshuffle(planes, dst);
+    }
     #[cfg(target_arch = "x86_64")]
     if simd.is_some() {
         // SAFETY: `SimdToken` proves AVX2 support on this CPU.
@@ -580,17 +549,7 @@ pub(crate) fn unshuffle_planes_8(planes: [&[u8]; 8], dst: &mut [u8], simd: Optio
             }
             i += 16;
         }
-        for (j, out) in dst[i * 8..count * 8]
-            .as_chunks_mut::<8>()
-            .0
-            .iter_mut()
-            .enumerate()
-        {
-            let idx = i + j;
-            for b in 0..8 {
-                out[b] = planes[b][idx];
-            }
-        }
+        unshuffle_tail(planes, &mut dst[i * 8..count * 8], i);
         return;
     }
     let _ = simd;
@@ -609,12 +568,7 @@ pub(crate) fn unshuffle_planes_8(planes: [&[u8]; 8], dst: &mut [u8], simd: Optio
     }
 
     let done = dst_tiles.len() * T;
-    for (j, out) in dst_rem.as_chunks_mut::<8>().0.iter_mut().enumerate() {
-        let idx = done + j;
-        for b in 0..8 {
-            out[b] = planes[b][idx];
-        }
-    }
+    unshuffle_tail(planes, dst_rem, done);
 }
 
 /// Interleave sixteen byte planes (`planes[0..16]`) of length `count` into `dst[..count * 16]`.
