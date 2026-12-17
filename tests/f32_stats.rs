@@ -165,6 +165,21 @@ fn signed_zero_extrema_survive_simd_lanes_and_scalar_tails() {
 }
 
 #[test]
+fn masked_lanes_preserve_raw_predictor_carry() {
+    let nan = f32::from_bits(0xff80_0042);
+    let tiny = f32::from_bits(1);
+    for nodata in [Some(-0.0), Some(f32::NAN)] {
+        check_copy_and_p2(&[0., -0., nan, nan, -0., 0., nan, -0., nan], 9, 3, nodata);
+        check_copy_and_p2(
+            &[nan, tiny, nan, nan, -tiny, nan, nan, nan, tiny],
+            9,
+            1,
+            nodata,
+        );
+    }
+}
+
+#[test]
 fn reductions_match_scalar_across_row_boundaries_and_simd_tails() {
     for (width, offset, nodata) in cases() {
         for values in [

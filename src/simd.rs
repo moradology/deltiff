@@ -976,17 +976,22 @@ pub(crate) mod decode {
         dst_ptr: *mut u8,
         carry: &mut P2F32Carry,
     ) {
-        let zero = u32x4_splat(0);
-        // SAFETY: the caller guarantees `P2_F32_LANES * 4` readable bytes at `src_ptr` and writable bytes at `dst_ptr`; accesses are unaligned.
+        // SAFETY: the caller guarantees 16 readable and writable bytes, possibly unaligned.
         unsafe {
-            let mut v = v128_load(src_ptr as *const v128);
-            v = u32x4_add(v, u32x4_shuffle::<3, 4, 5, 6>(zero, v));
-            v = u32x4_add(v, u32x4_shuffle::<2, 3, 4, 5>(zero, v));
-            let bcast = u32x4_shuffle::<3, 3, 3, 3>(v, v);
-            let out = u32x4_add(v, *carry);
-            *carry = u32x4_add(*carry, bcast);
-            v128_store(dst_ptr as *mut v128, out);
+            let v = v128_load(src_ptr.cast());
+            v128_store(dst_ptr.cast(), p2_f32_prefix(v, carry));
         }
+    }
+
+    #[inline(always)]
+    pub(crate) fn p2_f32_prefix(mut v: v128, carry: &mut P2F32Carry) -> v128 {
+        let zero = u32x4_splat(0);
+        v = u32x4_add(v, u32x4_shuffle::<3, 4, 5, 6>(zero, v));
+        v = u32x4_add(v, u32x4_shuffle::<2, 3, 4, 5>(zero, v));
+        let bcast = u32x4_shuffle::<3, 3, 3, 3>(v, v);
+        let out = u32x4_add(v, *carry);
+        *carry = u32x4_add(*carry, bcast);
+        out
     }
 
     // ---- Predictor 2 U16 ----
