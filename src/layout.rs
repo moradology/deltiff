@@ -40,7 +40,7 @@ impl fmt::Display for ByteOrder {
     }
 }
 
-/// Width of one sample in bytes, for [`predictor2`](crate::predictor2).
+/// Width of one sample in bytes, for [`Predictor2`](crate::Predictor2).
 ///
 /// Predictor 2 differences raw bit patterns, so the same width covers unsigned, signed and
 /// floating-point samples.
@@ -113,7 +113,7 @@ impl fmt::Display for SampleWidth {
     }
 }
 
-/// Width of one IEEE 754 floating-point sample, for [`predictor3`](crate::predictor3).
+/// Width of one IEEE 754 floating-point sample, for [`Predictor3`](crate::Predictor3).
 #[repr(u8)]
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -211,7 +211,7 @@ impl fmt::Display for FloatWidth {
     }
 }
 
-/// Named-field tile or strip dimensions for [`Layout::from_dims`] and [`Layout::try_from`].
+/// Named-field tile or strip dimensions for [`Layout::from_dims`].
 ///
 /// Using `TileDims` makes `width`, `height`, and `samples_per_pixel` self-documenting at the call
 /// site so they cannot be accidentally transposed with `(height, width, channels)` conventions.
@@ -247,26 +247,6 @@ impl Default for TileDims {
             height: 0,
             samples_per_pixel: 1,
         }
-    }
-}
-
-impl TileDims {
-    /// Validate these dimensions into a [`Layout`].
-    ///
-    /// # Errors
-    /// Same as [`Layout::new`].
-    #[inline]
-    pub const fn into_layout(self) -> Result<Layout> {
-        Layout::new(self.width, self.height, self.samples_per_pixel)
-    }
-}
-
-impl TryFrom<TileDims> for Layout {
-    type Error = Error;
-
-    #[inline]
-    fn try_from(dims: TileDims) -> Result<Self> {
-        dims.into_layout()
     }
 }
 
@@ -379,8 +359,8 @@ impl Layout {
 
     /// Validate and create a layout for a single scanline (`height == 1`).
     ///
-    /// Useful with the row-wise streaming entry points in [`predictor2`](crate::predictor2)
-    /// and [`predictor3`](crate::predictor3) when only the scanline width and band count are
+    /// Useful with the row-wise streaming entry points in [`Predictor2`](crate::Predictor2)
+    /// and [`Predictor3`](crate::Predictor3) when only the scanline width and band count are
     /// known.
     ///
     /// # Errors

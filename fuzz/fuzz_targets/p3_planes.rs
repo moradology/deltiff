@@ -10,9 +10,9 @@
 #![no_main]
 
 use arbitrary::Arbitrary;
-use libfuzzer_sys::fuzz_target;
-use deltiff::predictor3::{self, FloatSample};
 use deltiff::{ByteOrder, Error, FloatWidth, Layout};
+use deltiff::{FloatSample, Predictor3};
+use libfuzzer_sys::fuzz_target;
 
 const PAD: u8 = 0x6B;
 
@@ -132,35 +132,41 @@ fn check_type<T: Sample>(data: &[u8], l: Layout, off: usize, need: usize, len: u
     let mut backing = vec![PAD; off + len + 16];
     backing[off..off + len].copy_from_slice(data);
     let src = &backing[off..off + len];
-    let row = predictor3::scratch_len(l, T::WIDTH);
+    let row = Predictor3::new(l).scratch_len(T::WIDTH);
     let mut scratch = vec![PAD; row + 7];
 
     if len < need {
         let mut dst = vec![sentinel; n + 3];
-        assert!(predictor3::decode_to_planar(src, l, &mut dst, &mut scratch).is_err());
+        assert!(
+            Predictor3::new(l)
+                .decode_to_planar(src, &mut dst, &mut scratch)
+                .is_err()
+        );
         let mut ip = backing.clone();
         assert!(
-            predictor3::decode_to_planar_in_place(&mut ip[off..off + len], l, &mut dst).is_err()
+            Predictor3::new(l)
+                .decode_to_planar_in_place(&mut ip[off..off + len], &mut dst)
+                .is_err()
         );
         assert!(
-            predictor3::encode_chunky_in_place(
-                &mut ip[off..off + len],
-                l,
-                T::WIDTH,
-                ByteOrder::Little,
-                &mut scratch
-            )
-            .is_err()
+            Predictor3::new(l)
+                .encode_chunky_in_place(
+                    &mut ip[off..off + len],
+                    T::WIDTH,
+                    ByteOrder::Little,
+                    &mut scratch
+                )
+                .is_err()
         );
         assert!(
-            predictor3::decode_chunky_in_place(
-                &mut ip[off..off + len],
-                l,
-                T::WIDTH,
-                ByteOrder::Big,
-                &mut scratch
-            )
-            .is_err()
+            Predictor3::new(l)
+                .decode_chunky_in_place(
+                    &mut ip[off..off + len],
+                    T::WIDTH,
+                    ByteOrder::Big,
+                    &mut scratch
+                )
+                .is_err()
         );
         assert_eq!(ip, backing);
         assert!(dst.iter().all(|v| v.to_le() == sentinel.to_le()));
@@ -174,7 +180,9 @@ fn check_type<T: Sample>(data: &[u8], l: Layout, off: usize, need: usize, len: u
     // Decode arbitrary bytes, compare against the scalar transpose (bitwise).
     let want = ref_decode(&src[..need], l, b);
     let mut dst = vec![sentinel; n + 3];
-    predictor3::decode_to_planar(src, l, &mut dst, &mut scratch).unwrap();
+    Predictor3::new(l)
+        .decode_to_planar(src, &mut dst, &mut scratch)
+        .unwrap();
     assert_eq!(to_bytes(&dst[..n]), want, "copying decode");
     assert!(dst[n..].iter().all(|v| v.to_le() == sentinel.to_le()));
     assert_eq!(
@@ -189,7 +197,9 @@ fn check_type<T: Sample>(data: &[u8], l: Layout, off: usize, need: usize, len: u
 
     let mut ip = backing.clone();
     let mut dst_ip = vec![sentinel; n];
-    predictor3::decode_to_planar_in_place(&mut ip[off..off + len], l, &mut dst_ip).unwrap();
+    Predictor3::new(l)
+        .decode_to_planar_in_place(&mut ip[off..off + len], &mut dst_ip)
+        .unwrap();
     assert_eq!(to_bytes(&dst_ip), want, "in-place decode");
     assert!(ip[..off].iter().all(|&b| b == PAD));
     assert_eq!(
@@ -204,7 +214,9 @@ fn check_type<T: Sample>(data: &[u8], l: Layout, off: usize, need: usize, len: u
     let typed_src: Vec<T> = samples.iter().map(|s| T::from_le(s)).collect();
     let want_enc = ref_encode(&samples, l, b);
     let mut enc = vec![PAD; off + len + 16];
-    predictor3::encode_from_planar(&typed_src, l, &mut enc[off..off + len], &mut scratch).unwrap();
+    Predictor3::new(l)
+        .encode_from_planar(&typed_src, &mut enc[off..off + len], &mut scratch)
+        .unwrap();
     assert_eq!(&enc[off..off + need], &want_enc[..], "typed encode");
     assert!(
         enc[..off]
@@ -220,14 +232,14 @@ fn check_type<T: Sample>(data: &[u8], l: Layout, off: usize, need: usize, len: u
     let mut ch = vec![PAD; off + len + 16];
     let chunky_orig = chunky(&samples, l, b);
     ch[off..off + need].copy_from_slice(&chunky_orig);
-    predictor3::encode_chunky_in_place(
-        &mut ch[off..off + len],
-        l,
-        T::WIDTH,
-        ByteOrder::Little,
-        &mut scratch,
-    )
-    .unwrap();
+    Predictor3::new(l)
+        .encode_chunky_in_place(
+            &mut ch[off..off + len],
+            T::WIDTH,
+            ByteOrder::Little,
+            &mut scratch,
+        )
+        .unwrap();
     assert_eq!(
         &ch[off..off + need],
         &want_enc[..],
@@ -247,14 +259,14 @@ fn check_type<T: Sample>(data: &[u8], l: Layout, off: usize, need: usize, len: u
     );
 
     // Chunky decode round-trip (LE).
-    predictor3::decode_chunky_in_place(
-        &mut ch[off..off + len],
-        l,
-        T::WIDTH,
-        ByteOrder::Little,
-        &mut scratch,
-    )
-    .unwrap();
+    Predictor3::new(l)
+        .decode_chunky_in_place(
+            &mut ch[off..off + len],
+            T::WIDTH,
+            ByteOrder::Little,
+            &mut scratch,
+        )
+        .unwrap();
     assert_eq!(
         &ch[off..off + need],
         &chunky_orig[..],
@@ -275,7 +287,9 @@ fn check_type<T: Sample>(data: &[u8], l: Layout, off: usize, need: usize, len: u
 
     // Round trip, bitwise.
     let mut back = vec![sentinel; n];
-    predictor3::decode_to_planar(&want_enc, l, &mut back, &mut scratch).unwrap();
+    Predictor3::new(l)
+        .decode_to_planar(&want_enc, &mut back, &mut scratch)
+        .unwrap();
     assert_eq!(to_bytes(&back), samples, "round trip");
 }
 
@@ -299,37 +313,38 @@ fuzz_target!(|inp: Input| {
         let tiny = vec![0u8; 64];
         let mut scratch = [0u8; 64];
         assert!(matches!(
-            predictor3::decode_to_planar(&tiny, l, &mut [0f32; 16], &mut scratch),
+            Predictor3::new(l).decode_to_planar(&tiny, &mut [0f32; 16], &mut scratch),
             Err(Error::BufferTooSmall { .. })
         ));
-        assert!(predictor3::decode_to_planar(&tiny, l, &mut [0f64; 8], &mut scratch).is_err());
-        assert!(predictor3::decode_to_planar(&tiny, l, &mut [0u16; 32], &mut scratch).is_err());
         assert!(
-            predictor3::decode_to_planar_in_place(&mut tiny.clone(), l, &mut [0f32; 16]).is_err()
-        );
-        assert!(
-            predictor3::encode_from_planar(&[0f32; 16], l, &mut tiny.clone(), &mut scratch)
+            Predictor3::new(l)
+                .decode_to_planar(&tiny, &mut [0f64; 8], &mut scratch)
                 .is_err()
         );
         assert!(
-            predictor3::encode_chunky_in_place(
-                &mut tiny.clone(),
-                l,
-                width,
-                ByteOrder::Little,
-                &mut scratch
-            )
-            .is_err()
+            Predictor3::new(l)
+                .decode_to_planar(&tiny, &mut [0u16; 32], &mut scratch)
+                .is_err()
         );
         assert!(
-            predictor3::decode_chunky_in_place(
-                &mut tiny.clone(),
-                l,
-                width,
-                ByteOrder::Big,
-                &mut scratch
-            )
-            .is_err()
+            Predictor3::new(l)
+                .decode_to_planar_in_place(&mut tiny.clone(), &mut [0f32; 16])
+                .is_err()
+        );
+        assert!(
+            Predictor3::new(l)
+                .encode_from_planar(&[0f32; 16], &mut tiny.clone(), &mut scratch)
+                .is_err()
+        );
+        assert!(
+            Predictor3::new(l)
+                .encode_chunky_in_place(&mut tiny.clone(), width, ByteOrder::Little, &mut scratch)
+                .is_err()
+        );
+        assert!(
+            Predictor3::new(l)
+                .decode_chunky_in_place(&mut tiny.clone(), width, ByteOrder::Big, &mut scratch)
+                .is_err()
         );
         return;
     }
@@ -361,35 +376,37 @@ fuzz_target!(|inp: Input| {
         FloatWidth::F32 => check_type::<f32>(&data, l, off, need, len),
         FloatWidth::F64 => check_type::<f64>(&data, l, off, need, len),
         FloatWidth::CF64 => {
-            let mut scratch = vec![0u8; predictor3::scratch_len(l, FloatWidth::CF64)];
+            let mut scratch = vec![0u8; Predictor3::new(l).scratch_len(FloatWidth::CF64)];
             if len < need {
                 assert!(
-                    predictor3::encode_chunky_in_place(
-                        &mut data.clone(),
-                        l,
-                        FloatWidth::CF64,
-                        ByteOrder::Little,
-                        &mut scratch
-                    )
-                    .is_err()
+                    Predictor3::new(l)
+                        .encode_chunky_in_place(
+                            &mut data.clone(),
+                            FloatWidth::CF64,
+                            ByteOrder::Little,
+                            &mut scratch
+                        )
+                        .is_err()
                 );
                 assert!(
-                    predictor3::decode_chunky_in_place(
-                        &mut data.clone(),
-                        l,
-                        FloatWidth::CF64,
-                        ByteOrder::Big,
-                        &mut scratch
-                    )
-                    .is_err()
+                    Predictor3::new(l)
+                        .decode_chunky_in_place(
+                            &mut data.clone(),
+                            FloatWidth::CF64,
+                            ByteOrder::Big,
+                            &mut scratch
+                        )
+                        .is_err()
                 );
                 return;
             }
             for order in [ByteOrder::Little, ByteOrder::Big] {
                 let mut buf = data[..need].to_vec();
-                predictor3::encode_chunky_in_place(&mut buf, l, FloatWidth::CF64, order, &mut scratch)
+                Predictor3::new(l)
+                    .encode_chunky_in_place(&mut buf, FloatWidth::CF64, order, &mut scratch)
                     .unwrap();
-                predictor3::decode_chunky_in_place(&mut buf, l, FloatWidth::CF64, order, &mut scratch)
+                Predictor3::new(l)
+                    .decode_chunky_in_place(&mut buf, FloatWidth::CF64, order, &mut scratch)
                     .unwrap();
                 assert_eq!(buf, data[..need], "cf64 round trip {order:?}");
             }

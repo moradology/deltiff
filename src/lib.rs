@@ -7,8 +7,9 @@
 //!
 //! | item | what |
 //! |------|------|
-//! | [`predictor2`] | whole-tile and row-wise in-place decode/encode of horizontal differencing (`RowCodec` for hoisted SIMD dispatch) |
-//! | [`predictor3`] | whole-tile and row-wise floating-point predictor decode/encode: band-planar `f32`/`f64`/binary16 (`RowCodec`) or raw chunky bytes (`ChunkyRowCodec`) |
+//! | [`Predictor2`] | horizontal differencing on chunky bytes, by tile or row |
+//! | [`Predictor3`] | floating-point prediction on planar samples or chunky bytes, by tile or row |
+//! | [`stats`] | fused `f32` nodata normalization and min/max statistics |
 //! | [`shuffle`]    | `N`-byte plane and flat-buffer shuffle/unshuffle (AVX2 / NEON / wasm128 / L1-tiled kernels, hoisted `Codec`) |
 //! | [`Layout`], [`TileDims`], [`SampleWidth`], [`FloatWidth`], [`ByteOrder`] | validated tile/strip/scanline geometry and sample formats |
 //! | [`f16_to_f32`], [`f32_to_f16_bits`] | IEEE binary16 conversion helpers |
@@ -16,21 +17,22 @@
 //! # Quickstart
 //!
 //! ```
-//! use deltiff::{predictor3, FloatWidth, Layout};
+//! use deltiff::{Predictor3, FloatWidth, Layout};
 //!
 //! // A 4x2 single-band f32 tile.
 //! let layout = Layout::planar(4, 2)?;
 //! let pixels: Vec<f32> = (0..8).map(|i| i as f32 * 0.5 - 1.0).collect();
 //! // One scanline of scratch, reusable across tiles of the same width and band count.
-//! let mut scratch = vec![0u8; predictor3::scratch_len(layout, FloatWidth::F32)];
+//! let codec = Predictor3::new(layout);
+//! let mut scratch = vec![0u8; codec.scratch_len(FloatWidth::F32)];
 //!
 //! // Encode to the bytes a Predictor-3 TIFF tile stores (before compression)...
 //! let mut tile = vec![0u8; layout.float_byte_len(FloatWidth::F32)];
-//! predictor3::encode_from_planar(&pixels, layout, &mut tile, &mut scratch)?;
+//! codec.encode_from_planar(&pixels, &mut tile, &mut scratch)?;
 //!
 //! // ...and decode them back.
 //! let mut decoded = vec![0f32; 8];
-//! predictor3::decode_to_planar(&tile, layout, &mut decoded, &mut scratch)?;
+//! codec.decode_to_planar(&tile, &mut decoded, &mut scratch)?;
 //! assert_eq!(decoded, pixels);
 //! # Ok::<(), deltiff::Error>(())
 //! ```
@@ -64,6 +66,8 @@ pub mod stats;
 pub use error::{BufferRole, Error, Result};
 pub use half::{f16_to_f32, f32_to_f16_bits};
 pub use layout::{ByteOrder, FloatWidth, Layout, SampleWidth, TileDims};
+pub use predictor2::Predictor2;
+pub use predictor3::{ChunkyRowCodec, FloatSample, Predictor3};
 pub use stats::F32Stats;
 
 #[cfg(test)]

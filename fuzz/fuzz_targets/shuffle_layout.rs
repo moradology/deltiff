@@ -3,7 +3,7 @@
 
 use arbitrary::Arbitrary;
 use deltiff::Error;
-use deltiff::shuffle::{shuffle_bytes, shuffle_planes, unshuffle_bytes, unshuffle_planes};
+use deltiff::shuffle::{shuffle_bytes, shuffle_planes, unshuffle_into, unshuffle_planes};
 use libfuzzer_sys::fuzz_target;
 
 #[derive(Debug, Arbitrary)]
@@ -41,7 +41,7 @@ fn check<const N: usize>(input: Input) {
     assert_eq!(planes.concat(), dst);
 
     let mut back = vec![0x55; len];
-    unshuffle_bytes(dst, &mut back, N).unwrap();
+    unshuffle_into(dst, &mut back, N).unwrap();
     assert_eq!(back, src);
     back.fill(0xaa);
     unshuffle_planes(planes.each_ref().map(Vec::as_slice), &mut back).unwrap();
@@ -50,7 +50,7 @@ fn check<const N: usize>(input: Input) {
     // Interpret the same arbitrary bytes as concatenated planes.
     let split: [&[u8]; N] = std::array::from_fn(|k| &src[k * n..(k + 1) * n]);
     unshuffle_planes(split, &mut back).unwrap();
-    unshuffle_bytes(src, dst, N).unwrap();
+    unshuffle_into(src, dst, N).unwrap();
     assert_eq!(dst, unshuffled);
     assert_eq!(back, dst);
     shuffle_bytes(dst, &mut back, N).unwrap();
@@ -62,7 +62,7 @@ fn check<const N: usize>(input: Input) {
 
     // Invalid lengths must fail before any output is written.
     out.fill(0xa5);
-    for op in [shuffle_bytes, unshuffle_bytes] {
+    for op in [shuffle_bytes, unshuffle_into] {
         assert_eq!(op(src, &mut out[off..], 0), Err(Error::ZeroElementSize));
         assert!(matches!(
             op(src, &mut out[off..], N),

@@ -58,7 +58,7 @@ pub enum Error {
         got: usize,
     },
     /// [`shuffle::shuffle_bytes`](crate::shuffle::shuffle_bytes) or
-    /// [`shuffle::unshuffle_bytes`](crate::shuffle::unshuffle_bytes) was given `elem_size == 0`.
+    /// [`shuffle::unshuffle_into`](crate::shuffle::unshuffle_into) was given `elem_size == 0`.
     ZeroElementSize,
     /// [`SampleWidth::try_from`](crate::SampleWidth) was given a byte width other than 1, 2, 4,
     /// 8, or 16.
@@ -74,7 +74,7 @@ pub enum Error {
     },
     /// An entry point that supports only a fixed set of `samples_per_pixel` values (for
     /// example the single-band
-    /// [`stats::decode_f32_predictor2_with_stats`](crate::stats::decode_f32_predictor2_with_stats))
+    /// [`stats::decode_predictor2`](crate::stats::decode_predictor2))
     /// was given a layout with an unsupported count.
     UnsupportedSamplesPerPixel {
         /// The unsupported `samples_per_pixel`.

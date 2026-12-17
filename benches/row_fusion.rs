@@ -3,9 +3,9 @@
 //!    (nodata check & stats accumulation) vs whole-tile two-pass decode + pixel scan
 //!    across realistic tile sizes (256x256, 512x512, 1024x1024) and formats
 //!    (u8, u16, f32, f64; 1-4 bands). Input buffers are reset outside the timed region.
-//! 2. **Zero-overhead parity check**: Raw whole-tile decode vs row-by-row `RowCodec` decode
+//! 2. **Zero-overhead parity check**: Raw whole-tile decode vs row-by-row decode
 //!    ratio on identical tiles (proving ~1.00x streaming overhead).
-//! 3. **Raw L1 row-kernel throughput (GiB/s)**: Hoisted `RowCodec` decode & encode kernels.
+//! 3. **Raw L1 row-kernel throughput (GiB/s)**: Row decode & encode kernels.
 //!
 //! Verifies **0 heap allocations** inside every timed hot loop via a counting global allocator.
 //!
@@ -16,7 +16,7 @@ mod common;
 use common::{gib_per_sec, measure_with_setup};
 use std::time::Duration;
 
-use deltiff::{ByteOrder, FloatWidth, Layout, SampleWidth, predictor2, predictor3};
+use deltiff::{ByteOrder, FloatWidth, Layout, Predictor2, Predictor3, SampleWidth};
 
 fn measure_zero_alloc<F: FnMut() -> u64>(rounds: usize, mut f: F) -> Duration {
     measure_with_setup(rounds, &mut (), |_| {}, |_| f())
@@ -223,18 +223,19 @@ impl ScanAcc {
 
 fn bench_p2_cold_batch(label: &str, w: usize, h: usize, spp: usize, sw: SampleWidth) {
     let layout = Layout::new(w, h, spp).unwrap();
+    let codec = Predictor2::new(layout, sw, ByteOrder::Little);
     let tile_bytes = layout.byte_len(sw);
     let n_tiles = (BATCH_TARGET_BYTES / tile_bytes).max(BATCH_MIN_TILES);
     let batch_bytes = tile_bytes * n_tiles;
 
     let mut encoded_tile = gen_u8_tile(tile_bytes, (w * 31 + h * 7 + spp) as u64);
-    predictor2::encode_in_place(&mut encoded_tile, layout, sw, ByteOrder::Little).unwrap();
+    codec.encode_in_place(&mut encoded_tile).unwrap();
 
     // Parity verification on a single tile
-    let codec = predictor2::RowCodec::new(layout, sw, ByteOrder::Little);
+
     {
         let mut a = encoded_tile.clone();
-        predictor2::decode_in_place(&mut a, layout, sw, ByteOrder::Little).unwrap();
+        codec.decode_in_place(&mut a).unwrap();
         let mut st_a = ScanAcc::new();
         match sw {
             SampleWidth::One => st_a.fold_u8(&a, 0),
@@ -266,7 +267,7 @@ fn bench_p2_cold_batch(label: &str, w: usize, h: usize, spp: usize, sw: SampleWi
         |wb| {
             let mut st = ScanAcc::new();
             for tile in wb.chunks_exact_mut(tile_bytes) {
-                predictor2::decode_in_place(tile, layout, sw, ByteOrder::Little).unwrap();
+                codec.decode_in_place(tile).unwrap();
                 match sw {
                     SampleWidth::One => st.fold_u8(tile, 0),
                     SampleWidth::Two => st.fold_u16_le(tile, 0),
@@ -312,23 +313,27 @@ fn bench_p2_cold_batch(label: &str, w: usize, h: usize, spp: usize, sw: SampleWi
 
 fn bench_p3_f32_cold_batch(label: &str, w: usize, h: usize, spp: usize) {
     let layout = Layout::new(w, h, spp).unwrap();
+    let codec = Predictor3::new(layout);
     let tile_bytes = layout.float_byte_len(FloatWidth::F32);
     let n_tiles = (BATCH_TARGET_BYTES / tile_bytes).max(BATCH_MIN_TILES);
     let batch_bytes = tile_bytes * n_tiles;
 
     let pixels = gen_f32_tile(layout.sample_count(), (w * 19 + h * 11 + spp) as u64);
     let mut encoded_tile = vec![0u8; tile_bytes];
-    let mut scratch = vec![0u8; predictor3::scratch_len(layout, FloatWidth::F32)];
-    predictor3::encode_from_planar(&pixels, layout, &mut encoded_tile, &mut scratch).unwrap();
+    let mut scratch = vec![0u8; codec.scratch_len(FloatWidth::F32)];
+    codec
+        .encode_from_planar(&pixels, &mut encoded_tile, &mut scratch)
+        .unwrap();
 
-    let codec = predictor3::RowCodec::new(layout);
     let rb = codec.row_bytes(FloatWidth::F32);
     let mut tile_dst = vec![0f32; layout.sample_count()];
     let mut row_dst = vec![0f32; codec.samples_per_row()];
 
     // Parity verification
     {
-        predictor3::decode_to_planar(&encoded_tile, layout, &mut tile_dst, &mut scratch).unwrap();
+        codec
+            .decode_to_planar(&encoded_tile, &mut tile_dst, &mut scratch)
+            .unwrap();
         let mut st_a = ScanAcc::new();
         st_a.fold_f32(&tile_dst, -9999.0);
         let mut st_b = ScanAcc::new();
@@ -347,7 +352,9 @@ fn bench_p3_f32_cold_batch(label: &str, w: usize, h: usize, spp: usize) {
     let dt_two = measure_zero_alloc(BATCH_ROUNDS, || {
         let mut st = ScanAcc::new();
         for tile in encoded_batch.chunks_exact(tile_bytes) {
-            predictor3::decode_to_planar(tile, layout, &mut tile_dst, &mut scratch).unwrap();
+            codec
+                .decode_to_planar(tile, &mut tile_dst, &mut scratch)
+                .unwrap();
             st.fold_f32(&tile_dst, -9999.0);
         }
         st.digest()
@@ -380,23 +387,27 @@ fn bench_p3_f32_cold_batch(label: &str, w: usize, h: usize, spp: usize) {
 
 fn bench_p3_f64_cold_batch(label: &str, w: usize, h: usize, spp: usize) {
     let layout = Layout::new(w, h, spp).unwrap();
+    let codec = Predictor3::new(layout);
     let tile_bytes = layout.float_byte_len(FloatWidth::F64);
     let n_tiles = (BATCH_TARGET_BYTES / tile_bytes).max(BATCH_MIN_TILES);
     let batch_bytes = tile_bytes * n_tiles;
 
     let pixels = gen_f64_tile(layout.sample_count(), (w * 23 + h * 13 + spp) as u64);
     let mut encoded_tile = vec![0u8; tile_bytes];
-    let mut scratch = vec![0u8; predictor3::scratch_len(layout, FloatWidth::F64)];
-    predictor3::encode_from_planar(&pixels, layout, &mut encoded_tile, &mut scratch).unwrap();
+    let mut scratch = vec![0u8; codec.scratch_len(FloatWidth::F64)];
+    codec
+        .encode_from_planar(&pixels, &mut encoded_tile, &mut scratch)
+        .unwrap();
 
-    let codec = predictor3::RowCodec::new(layout);
     let rb = codec.row_bytes(FloatWidth::F64);
     let mut tile_dst = vec![0f64; layout.sample_count()];
     let mut row_dst = vec![0f64; codec.samples_per_row()];
 
     // Parity verification
     {
-        predictor3::decode_to_planar(&encoded_tile, layout, &mut tile_dst, &mut scratch).unwrap();
+        codec
+            .decode_to_planar(&encoded_tile, &mut tile_dst, &mut scratch)
+            .unwrap();
         let mut st_a = ScanAcc::new();
         st_a.fold_f64(&tile_dst, -9999.0);
         let mut st_b = ScanAcc::new();
@@ -414,7 +425,9 @@ fn bench_p3_f64_cold_batch(label: &str, w: usize, h: usize, spp: usize) {
     let dt_two = measure_zero_alloc(BATCH_ROUNDS, || {
         let mut st = ScanAcc::new();
         for tile in encoded_batch.chunks_exact(tile_bytes) {
-            predictor3::decode_to_planar(tile, layout, &mut tile_dst, &mut scratch).unwrap();
+            codec
+                .decode_to_planar(tile, &mut tile_dst, &mut scratch)
+                .unwrap();
             st.fold_f64(&tile_dst, -9999.0);
         }
         st.digest()
@@ -445,15 +458,15 @@ fn bench_p3_f64_cold_batch(label: &str, w: usize, h: usize, spp: usize) {
 }
 
 // ---------------------------------------------------------------------------
-// Suite B: Direct raw whole-tile vs RowCodec overhead check (512x512 tiles)
+// Suite B: Direct raw whole-tile vs row loop overhead check (512x512 tiles)
 // ---------------------------------------------------------------------------
 
 fn bench_row_codec_vs_whole_tile() {
     println!();
-    println!("=== Raw Decode Parity: Whole-Tile vs RowCodec Loop (512x512, 0 allocs) ===");
+    println!("=== Raw Decode Parity: Whole-Tile vs Row Loop (512x512, 0 allocs) ===");
     println!(
         "{:<24} | {:>13} | {:>13} | {:>7}",
-        "Workload", "Whole-Tile", "RowCodec", "Ratio"
+        "Workload", "Whole-Tile", "row loop", "Ratio"
     );
     println!("{:-<24}-+-{:-<13}-+-{:-<13}-+-{:-<7}", "", "", "", "");
 
@@ -465,11 +478,12 @@ fn bench_row_codec_vs_whole_tile() {
         ("P2 u32 1b 512x512", 1, SampleWidth::Four),
     ] {
         let layout = Layout::new(512, 512, spp).unwrap();
+        let codec = Predictor2::new(layout, sw, ByteOrder::Little);
         let tile_bytes = layout.byte_len(sw);
         let n_tiles = (BATCH_TARGET_BYTES / 3 / tile_bytes).max(BATCH_MIN_TILES);
         let batch_bytes = tile_bytes * n_tiles;
         let mut enc_tile = gen_u8_tile(tile_bytes, 77);
-        predictor2::encode_in_place(&mut enc_tile, layout, sw, ByteOrder::Little).unwrap();
+        codec.encode_in_place(&mut enc_tile).unwrap();
         let enc_batch = make_batch(&enc_tile, n_tiles);
         let mut work = vec![0u8; batch_bytes];
 
@@ -479,12 +493,12 @@ fn bench_row_codec_vs_whole_tile() {
             |w| w.copy_from_slice(&enc_batch),
             |w| {
                 for tile in w.chunks_exact_mut(tile_bytes) {
-                    predictor2::decode_in_place(tile, layout, sw, ByteOrder::Little).unwrap();
+                    codec.decode_in_place(tile).unwrap();
                 }
                 u64::from(w[batch_bytes - 1])
             },
         );
-        let codec = predictor2::RowCodec::new(layout, sw, ByteOrder::Little);
+
         let rb = codec.row_bytes();
         let dt_row = measure_with_setup(
             BATCH_ROUNDS,
@@ -512,20 +526,25 @@ fn bench_row_codec_vs_whole_tile() {
     // P3 f32 1b and f64 1b
     {
         let layout = Layout::new(512, 512, 1).unwrap();
+        let codec = Predictor3::new(layout);
         let tile_bytes = layout.float_byte_len(FloatWidth::F32);
         let pixels = gen_f32_tile(layout.sample_count(), 55);
         let mut enc = vec![0u8; tile_bytes];
-        let mut scratch = vec![0u8; predictor3::scratch_len(layout, FloatWidth::F32)];
-        predictor3::encode_from_planar(&pixels, layout, &mut enc, &mut scratch).unwrap();
+        let mut scratch = vec![0u8; codec.scratch_len(FloatWidth::F32)];
+        codec
+            .encode_from_planar(&pixels, &mut enc, &mut scratch)
+            .unwrap();
         let mut tile_dst = vec![0f32; layout.sample_count()];
-        let codec = predictor3::RowCodec::new(layout);
+
         let rb = codec.row_bytes(FloatWidth::F32);
         let spr = codec.samples_per_row();
         let iters = bench_iters(32);
 
         let dt_tile = measure_zero_alloc(KERNEL_ROUNDS, || {
             for _ in 0..iters {
-                predictor3::decode_to_planar(&enc, layout, &mut tile_dst, &mut scratch).unwrap();
+                codec
+                    .decode_to_planar(&enc, &mut tile_dst, &mut scratch)
+                    .unwrap();
             }
             tile_dst[0].to_bits() as u64
         });
@@ -551,20 +570,25 @@ fn bench_row_codec_vs_whole_tile() {
     }
     {
         let layout = Layout::new(512, 512, 1).unwrap();
+        let codec = Predictor3::new(layout);
         let tile_bytes = layout.float_byte_len(FloatWidth::F64);
         let pixels = gen_f64_tile(layout.sample_count(), 66);
         let mut enc = vec![0u8; tile_bytes];
-        let mut scratch = vec![0u8; predictor3::scratch_len(layout, FloatWidth::F64)];
-        predictor3::encode_from_planar(&pixels, layout, &mut enc, &mut scratch).unwrap();
+        let mut scratch = vec![0u8; codec.scratch_len(FloatWidth::F64)];
+        codec
+            .encode_from_planar(&pixels, &mut enc, &mut scratch)
+            .unwrap();
         let mut tile_dst = vec![0f64; layout.sample_count()];
-        let codec = predictor3::RowCodec::new(layout);
+
         let rb = codec.row_bytes(FloatWidth::F64);
         let spr = codec.samples_per_row();
         let iters = bench_iters(16);
 
         let dt_tile = measure_zero_alloc(KERNEL_ROUNDS, || {
             for _ in 0..iters {
-                predictor3::decode_to_planar(&enc, layout, &mut tile_dst, &mut scratch).unwrap();
+                codec
+                    .decode_to_planar(&enc, &mut tile_dst, &mut scratch)
+                    .unwrap();
             }
             tile_dst[0].to_bits()
         });
@@ -597,7 +621,7 @@ fn bench_row_codec_vs_whole_tile() {
 fn bench_raw_row_kernels() {
     println!();
     println!(
-        "=== Raw L1 Row-Kernel Throughput (512-pixel scanline, hoisted RowCodec, 0 allocs) ==="
+        "=== Raw L1 Row-Kernel Throughput (512-pixel scanline, cached dispatch, 0 allocs) ==="
     );
     println!("{:<28} | {:>11} | {:>11}", "Kernel", "Decode", "Encode");
     println!("{:-<28}-+-{:-<11}-+-{:-<11}", "", "", "");
@@ -610,7 +634,8 @@ fn bench_raw_row_kernels() {
         ("P2 u32 1-band (512 px)", 1, SampleWidth::Four),
     ] {
         let layout = Layout::row(512, spp).unwrap();
-        let codec = predictor2::RowCodec::new(layout, sw, ByteOrder::Little);
+        let codec = Predictor2::new(layout, sw, ByteOrder::Little);
+
         let rb = codec.row_bytes();
         let mut row = gen_u8_tile(rb, 42);
         let iters = bench_iters(4096);
@@ -639,7 +664,8 @@ fn bench_raw_row_kernels() {
         ("P3 f32 4-band (512 px)", 4),
     ] {
         let layout = Layout::row(512, spp).unwrap();
-        let codec = predictor3::RowCodec::new(layout);
+        let codec = Predictor3::new(layout);
+
         let rb = codec.row_bytes(FloatWidth::F32);
         let src_vals = gen_f32_tile(codec.samples_per_row(), 99);
         let mut enc_row = vec![0u8; rb];
@@ -674,7 +700,8 @@ fn bench_raw_row_kernels() {
 
     {
         let layout = Layout::row(512, 1).unwrap();
-        let codec = predictor3::RowCodec::new(layout);
+        let codec = Predictor3::new(layout);
+
         let rb = codec.row_bytes(FloatWidth::F64);
         let src_vals = gen_f64_tile(512, 101);
         let mut enc_row = vec![0u8; rb];
@@ -709,7 +736,8 @@ fn bench_raw_row_kernels() {
     }
     {
         let layout = Layout::row(512, 1).unwrap();
-        let codec = predictor3::RowCodec::new(layout);
+        let codec = Predictor3::new(layout);
+
         let rb = codec.row_bytes(FloatWidth::F16);
         let src_vals: Vec<u16> = (0..512u16).map(|i| i.wrapping_mul(137)).collect();
         let mut enc_row = vec![0u8; rb];

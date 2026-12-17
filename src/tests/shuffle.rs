@@ -1,6 +1,6 @@
 use super::{bytes, offsets, thin};
 use crate::Error;
-use crate::shuffle::{Codec, shuffle_bytes, shuffle_planes, unshuffle_bytes, unshuffle_planes};
+use crate::shuffle::{Codec, shuffle_bytes, shuffle_planes, unshuffle_into, unshuffle_planes};
 
 /// Borrow `N` planes of a `Vec<Vec<u8>>` mutably.
 fn planes_mut<const N: usize>(p: &mut [Vec<u8>]) -> [&mut [u8]; N] {
@@ -135,7 +135,7 @@ fn unshuffle_rejects_inexact_lengths_without_writing() {
 }
 
 #[test]
-fn flat_shuffle_bytes_and_unshuffle_bytes_roundtrip_and_match_scalar() {
+fn flat_shuffle_bytes_and_unshuffle_into_roundtrip_and_match_scalar() {
     let simd_codec = Codec::new();
     let scalar_codec = Codec::scalar();
     assert_eq!(Codec::default(), simd_codec);
@@ -175,12 +175,12 @@ fn flat_shuffle_bytes_and_unshuffle_bytes_roundtrip_and_match_scalar() {
             let mut back_scalar = vec![0u8; len];
             let mut back_free = vec![0u8; len];
             simd_codec
-                .unshuffle_bytes(&shuf_simd, &mut back_simd, elem_size)
+                .unshuffle_into(&shuf_simd, &mut back_simd, elem_size)
                 .unwrap();
             scalar_codec
-                .unshuffle_bytes(&shuf_simd, &mut back_scalar, elem_size)
+                .unshuffle_into(&shuf_simd, &mut back_scalar, elem_size)
                 .unwrap();
-            unshuffle_bytes(&shuf_simd, &mut back_free, elem_size).unwrap();
+            unshuffle_into(&shuf_simd, &mut back_free, elem_size).unwrap();
             assert_eq!(back_simd, src, "unshuffle elem={elem_size} n={count}");
             assert_eq!(back_scalar, src);
             assert_eq!(back_free, src);
@@ -198,7 +198,7 @@ fn flat_shuffle_rejects_invalid_elem_size_and_lengths_without_writing() {
         Err(Error::ZeroElementSize)
     );
     assert_eq!(
-        unshuffle_bytes(&src, &mut dst, 0),
+        unshuffle_into(&src, &mut dst, 0),
         Err(Error::ZeroElementSize)
     );
     assert_eq!(
@@ -209,7 +209,7 @@ fn flat_shuffle_rejects_invalid_elem_size_and_lengths_without_writing() {
         })
     );
     assert_eq!(
-        unshuffle_bytes(&src, &mut dst[..10], 4),
+        unshuffle_into(&src, &mut dst[..10], 4),
         Err(Error::LengthMismatch {
             expected: 12,
             got: 10
@@ -223,7 +223,7 @@ fn flat_shuffle_rejects_invalid_elem_size_and_lengths_without_writing() {
         })
     );
     assert_eq!(
-        unshuffle_bytes(&src[..7], &mut dst[..7], 4),
+        unshuffle_into(&src[..7], &mut dst[..7], 4),
         Err(Error::LengthMismatch {
             expected: 8,
             got: 7
@@ -244,7 +244,7 @@ fn unshuffle_simd_misaligned_subslices_match_scalar_and_preserve_guards() {
             let src = bytes(len, (elem_size * 53 + count) as u64);
             let mut expected = vec![0u8; len];
             scalar_codec
-                .unshuffle_bytes(&src, &mut expected, elem_size)
+                .unshuffle_into(&src, &mut expected, elem_size)
                 .unwrap();
 
             for off in thin(&offsets(), 2) {
@@ -252,7 +252,7 @@ fn unshuffle_simd_misaligned_subslices_match_scalar_and_preserve_guards() {
                 src_buf[off..off + len].copy_from_slice(&src);
                 let mut dst_buf = vec![PAD; off + len + 9];
                 simd_codec
-                    .unshuffle_bytes(
+                    .unshuffle_into(
                         &src_buf[off..off + len],
                         &mut dst_buf[off..off + len],
                         elem_size,

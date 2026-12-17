@@ -1,7 +1,5 @@
 use super::{bytes, offsets, thin};
-use crate::predictor2::{
-    RowCodec, decode_in_place, decode_row_in_place, encode_in_place, encode_row_in_place,
-};
+use crate::Predictor2;
 use crate::{BufferRole, ByteOrder, Error, FloatWidth, Layout, SampleWidth, TileDims};
 
 const ORDERS: [ByteOrder; 2] = [ByteOrder::Little, ByteOrder::Big];
@@ -63,22 +61,30 @@ fn ref_encode(buf: &[u8], l: Layout, sw: SampleWidth, bo: ByteOrder) -> Vec<u8> 
 fn known_answer_vectors() {
     let l = lay(4, 1, 1);
     let mut b = [1u8, 1, 1, 1];
-    decode_in_place(&mut b, l, SampleWidth::One, ByteOrder::Little).unwrap();
+    Predictor2::new(l, SampleWidth::One, ByteOrder::Little)
+        .decode_in_place(&mut b)
+        .unwrap();
     assert_eq!(b, [1, 2, 3, 4]);
 
     // Big-endian u16 deltas 0x00FF, +0x0001, +0xFFFF (== -1), +0 -> 0x00FF, 0x0100, 0x00FF, 0x00FF
     let mut b = [0x00, 0xFF, 0x00, 0x01, 0xFF, 0xFF, 0x00, 0x00];
-    decode_in_place(&mut b, lay(4, 1, 1), SampleWidth::Two, ByteOrder::Big).unwrap();
+    Predictor2::new(lay(4, 1, 1), SampleWidth::Two, ByteOrder::Big)
+        .decode_in_place(&mut b)
+        .unwrap();
     assert_eq!(b, [0x00, 0xFF, 0x01, 0x00, 0x00, 0xFF, 0x00, 0xFF]);
 
     // Two RGB pixels, wrapping: (250,0,10) then (+10,+1,+250) -> (4,1,4)
     let mut b = [250u8, 0, 10, 10, 1, 250];
-    decode_in_place(&mut b, lay(2, 1, 3), SampleWidth::One, ByteOrder::Little).unwrap();
+    Predictor2::new(lay(2, 1, 3), SampleWidth::One, ByteOrder::Little)
+        .decode_in_place(&mut b)
+        .unwrap();
     assert_eq!(b, [250, 0, 10, 4, 1, 4]);
 
     // Rows are independent.
     let mut b = [5u8, 1, 5, 1];
-    decode_in_place(&mut b, lay(2, 2, 1), SampleWidth::One, ByteOrder::Little).unwrap();
+    Predictor2::new(lay(2, 2, 1), SampleWidth::One, ByteOrder::Little)
+        .decode_in_place(&mut b)
+        .unwrap();
     assert_eq!(b, [5, 6, 5, 6]);
 }
 
@@ -102,13 +108,17 @@ fn encode_matches_reference_and_decode_roundtrips_bit_exact() {
                     let l = lay(w, h, spp);
                     let orig = bytes(w * h * spp * bps, (w * 97 + spp * 13 + bps) as u64);
                     let mut buf = orig.clone();
-                    encode_in_place(&mut buf, l, sw, bo).unwrap();
+                    Predictor2::new(l, sw, bo)
+                        .encode_in_place(&mut buf)
+                        .unwrap();
                     assert_eq!(
                         buf,
                         ref_encode(&orig, l, sw, bo),
                         "encode bps={bps} spp={spp} {bo:?} {w}x{h}"
                     );
-                    decode_in_place(&mut buf, l, sw, bo).unwrap();
+                    Predictor2::new(l, sw, bo)
+                        .decode_in_place(&mut buf)
+                        .unwrap();
                     assert_eq!(buf, orig, "roundtrip bps={bps} spp={spp} {bo:?} {w}x{h}");
                 }
             }
@@ -127,8 +137,12 @@ fn big_endian_equals_little_endian_with_byte_swapped_samples() {
             .flat_map(|c| c.iter().rev().copied())
             .collect();
         let (mut a, mut b) = (le.clone(), be.clone());
-        decode_in_place(&mut a, l, sw, ByteOrder::Little).unwrap();
-        decode_in_place(&mut b, l, sw, ByteOrder::Big).unwrap();
+        Predictor2::new(l, sw, ByteOrder::Little)
+            .decode_in_place(&mut a)
+            .unwrap();
+        Predictor2::new(l, sw, ByteOrder::Big)
+            .decode_in_place(&mut b)
+            .unwrap();
         let a_swapped: Vec<u8> = a
             .chunks_exact(bps)
             .flat_map(|c| c.iter().rev().copied())
@@ -146,8 +160,12 @@ fn large_tiles_exercise_long_vector_loops() {
             let l = lay(1031, 5, spp);
             let orig = bytes(1031 * 5 * spp * bps, 99);
             let mut buf = orig.clone();
-            encode_in_place(&mut buf, l, sw, ByteOrder::Little).unwrap();
-            decode_in_place(&mut buf, l, sw, ByteOrder::Little).unwrap();
+            Predictor2::new(l, sw, ByteOrder::Little)
+                .encode_in_place(&mut buf)
+                .unwrap();
+            Predictor2::new(l, sw, ByteOrder::Little)
+                .decode_in_place(&mut buf)
+                .unwrap();
             assert_eq!(buf, orig, "bps={bps} spp={spp}");
         }
     }
@@ -157,9 +175,13 @@ fn large_tiles_exercise_long_vector_loops() {
 fn oversized_buffer_leaves_trailing_bytes_untouched() {
     let l = lay(3, 1, 1);
     let mut buf = [1u8, 1, 1, 0xAA, 0xBB];
-    decode_in_place(&mut buf, l, SampleWidth::One, ByteOrder::Little).unwrap();
+    Predictor2::new(l, SampleWidth::One, ByteOrder::Little)
+        .decode_in_place(&mut buf)
+        .unwrap();
     assert_eq!(buf, [1, 2, 3, 0xAA, 0xBB]);
-    encode_in_place(&mut buf, l, SampleWidth::One, ByteOrder::Little).unwrap();
+    Predictor2::new(l, SampleWidth::One, ByteOrder::Little)
+        .encode_in_place(&mut buf)
+        .unwrap();
     assert_eq!(buf, [1, 1, 1, 0xAA, 0xBB]);
 }
 
@@ -168,14 +190,19 @@ fn zero_dimensions_are_noops_and_short_buffers_are_reported() {
     let mut empty: [u8; 0] = [];
     for l in [lay(0, 5, 1), lay(5, 0, 3), lay(usize::MAX / 16, 0, 1)] {
         for sw in WIDTHS {
-            decode_in_place(&mut empty, l, sw, ByteOrder::Little).unwrap();
-            encode_in_place(&mut empty, l, sw, ByteOrder::Little).unwrap();
+            Predictor2::new(l, sw, ByteOrder::Little)
+                .decode_in_place(&mut empty)
+                .unwrap();
+            Predictor2::new(l, sw, ByteOrder::Little)
+                .encode_in_place(&mut empty)
+                .unwrap();
         }
     }
 
     let mut buf = [0u8; 8];
     assert_eq!(
-        decode_in_place(&mut buf, lay(4, 1, 3), SampleWidth::One, ByteOrder::Little),
+        Predictor2::new(lay(4, 1, 3), SampleWidth::One, ByteOrder::Little)
+            .decode_in_place(&mut buf),
         Err(Error::BufferTooSmall {
             buffer: BufferRole::InPlace,
             needed: 12,
@@ -183,7 +210,7 @@ fn zero_dimensions_are_noops_and_short_buffers_are_reported() {
         })
     );
     assert_eq!(
-        encode_in_place(&mut buf, lay(4, 1, 1), SampleWidth::Four, ByteOrder::Big),
+        Predictor2::new(lay(4, 1, 1), SampleWidth::Four, ByteOrder::Big).encode_in_place(&mut buf),
         Err(Error::BufferTooSmall {
             buffer: BufferRole::InPlace,
             needed: 16,
@@ -208,8 +235,14 @@ fn hostile_short_buffers_return_err_without_panicking_or_writing() {
                         needed: need,
                         got: len,
                     });
-                    assert_eq!(decode_in_place(&mut buf, l, sw, ByteOrder::Little), err);
-                    assert_eq!(encode_in_place(&mut buf, l, sw, ByteOrder::Big), err);
+                    assert_eq!(
+                        Predictor2::new(l, sw, ByteOrder::Little).decode_in_place(&mut buf),
+                        err
+                    );
+                    assert_eq!(
+                        Predictor2::new(l, sw, ByteOrder::Big).encode_in_place(&mut buf),
+                        err
+                    );
                     assert_eq!(buf, keep);
                 }
             }
@@ -274,8 +307,6 @@ fn layout_accessors_report_sizes() {
         samples_per_pixel: 2,
     };
     assert_eq!(Layout::from_dims(dims).unwrap(), l);
-    assert_eq!(Layout::try_from(dims).unwrap(), l);
-    assert_eq!(dims.into_layout().unwrap(), l);
     assert_eq!(TileDims::from(l), dims);
     assert_eq!(
         Layout::from_dims(TileDims {
@@ -463,13 +494,17 @@ fn misaligned_subslices_match_reference_and_leave_margins_untouched() {
                     for off in offsets() {
                         let mut backing = vec![PAD; off + len + 11];
                         backing[off..off + len].copy_from_slice(&orig);
-                        encode_in_place(&mut backing[off..off + len + 11], l, sw, bo).unwrap();
+                        Predictor2::new(l, sw, bo)
+                            .encode_in_place(&mut backing[off..off + len + 11])
+                            .unwrap();
                         assert_eq!(
                             &backing[off..off + len],
                             &want[..],
                             "encode bps={bps} spp={spp} w={w} {bo:?} off={off}"
                         );
-                        decode_in_place(&mut backing[off..off + len], l, sw, bo).unwrap();
+                        Predictor2::new(l, sw, bo)
+                            .decode_in_place(&mut backing[off..off + len])
+                            .unwrap();
                         assert_eq!(
                             &backing[off..off + len],
                             &orig[..],
@@ -497,14 +532,18 @@ fn extreme_dimensions_with_tiny_buffers_are_rejected() {
     ] {
         for sw in WIDTHS {
             assert_eq!(
-                decode_in_place(&mut buf, l, sw, ByteOrder::Little),
+                Predictor2::new(l, sw, ByteOrder::Little).decode_in_place(&mut buf),
                 Err(Error::BufferTooSmall {
                     buffer: BufferRole::InPlace,
                     needed: l.byte_len(sw),
                     got: 64,
                 })
             );
-            assert!(encode_in_place(&mut buf, l, sw, ByteOrder::Big).is_err());
+            assert!(
+                Predictor2::new(l, sw, ByteOrder::Big)
+                    .encode_in_place(&mut buf)
+                    .is_err()
+            );
         }
     }
     assert_eq!(buf, [0u8; 64]);
@@ -525,10 +564,12 @@ fn row_wise_and_row_codec_match_whole_tile_bit_for_bit() {
 
                     // Whole-tile reference
                     let mut tile_enc = orig.clone();
-                    encode_in_place(&mut tile_enc, l, sw, bo).unwrap();
+                    Predictor2::new(l, sw, bo)
+                        .encode_in_place(&mut tile_enc)
+                        .unwrap();
 
-                    // Row-by-row via RowCodec
-                    let codec = RowCodec::new(l, sw, bo);
+                    // Row-by-row via Predictor2
+                    let codec = Predictor2::new(l, sw, bo);
                     assert_eq!(codec.row_bytes(), l.row_bytes(sw));
                     assert_eq!(codec.samples_per_pixel(), spp);
                     assert_eq!(codec.sample_width(), sw);
@@ -547,7 +588,7 @@ fn row_wise_and_row_codec_match_whole_tile_bit_for_bit() {
                         "p2 encode {sw:?} spp={spp} {bo:?} {w}x{h}"
                     );
 
-                    // Decode row-by-row via RowCodec
+                    // Decode row-by-row via Predictor2
                     let mut row_dec = tile_enc.clone();
                     if codec.row_bytes() > 0 {
                         for row in row_dec.chunks_exact_mut(codec.row_bytes()) {
@@ -563,10 +604,14 @@ fn row_wise_and_row_codec_match_whole_tile_bit_for_bit() {
                         let rb = codec.row_bytes();
                         let mut one = vec![0xAAu8; rb + 7];
                         one[..rb].copy_from_slice(&orig[..rb]);
-                        encode_row_in_place(&mut one, row_l, sw, bo).unwrap();
+                        Predictor2::new(row_l, sw, bo)
+                            .encode_row_in_place(&mut one)
+                            .unwrap();
                         assert_eq!(&one[..rb], &tile_enc[..rb]);
                         assert!(one[rb..].iter().all(|&b| b == 0xAA));
-                        decode_row_in_place(&mut one, row_l, sw, bo).unwrap();
+                        Predictor2::new(row_l, sw, bo)
+                            .decode_row_in_place(&mut one)
+                            .unwrap();
                         assert_eq!(&one[..rb], &orig[..rb]);
                         assert!(one[rb..].iter().all(|&b| b == 0xAA));
                     }
@@ -587,14 +632,14 @@ fn row_wise_rejects_short_buffers_without_mutating() {
         got: rb - 1,
     });
     assert_eq!(
-        decode_row_in_place(&mut short, l, SampleWidth::Two, ByteOrder::Little),
+        Predictor2::new(l, SampleWidth::Two, ByteOrder::Little).decode_row_in_place(&mut short),
         err
     );
     assert_eq!(
-        encode_row_in_place(&mut short, l, SampleWidth::Two, ByteOrder::Little),
+        Predictor2::new(l, SampleWidth::Two, ByteOrder::Little).encode_row_in_place(&mut short),
         err
     );
-    let codec = RowCodec::new(l, SampleWidth::Two, ByteOrder::Little);
+    let codec = Predictor2::new(l, SampleWidth::Two, ByteOrder::Little);
     assert_eq!(codec.decode_row_in_place(&mut short), err);
     assert_eq!(codec.encode_row_in_place(&mut short), err);
     assert!(short.iter().all(|&b| b == 0x5A));
@@ -609,7 +654,7 @@ fn row_wise_misaligned_subslices_leave_guard_margins_untouched() {
             for w in thin(&[1usize, 7, 15, 16, 17, 32, 33, 48, 49], 3) {
                 for bo in ORDERS {
                     let l = Layout::row(w, spp).unwrap();
-                    let codec = RowCodec::new(l, sw, bo);
+                    let codec = Predictor2::new(l, sw, bo);
                     let rb = codec.row_bytes();
                     let orig = bytes(rb, (w * 53 + spp * 11 + bps) as u64);
                     let want = ref_encode(&orig, l, sw, bo);
@@ -635,4 +680,20 @@ fn row_wise_misaligned_subslices_leave_guard_margins_untouched() {
             }
         }
     }
+}
+
+#[test]
+fn immutable_decode_resets_each_row_and_checks_lengths_before_writing() {
+    let p = Predictor2::new(lay(2, 2, 3), SampleWidth::One, ByteOrder::Little);
+    let src = [10, 20, 30, 1, 2, 3, 255, 4, 5, 1, 2, 3, 99];
+    let mut dst = [77; 13];
+    assert!(p.decode(&src[..11], &mut dst).is_err());
+    assert!(p.decode(&src, &mut dst[..11]).is_err());
+    assert!(p.decode_row(&src[..5], &mut dst).is_err());
+    assert!(p.decode_row(&src, &mut dst[..5]).is_err());
+    assert_eq!(dst, [77; 13]);
+    p.decode_row(&src, &mut dst).unwrap();
+    assert_eq!(dst, [10, 20, 30, 11, 22, 33, 77, 77, 77, 77, 77, 77, 77]);
+    p.decode(&src, &mut dst).unwrap();
+    assert_eq!(dst, [10, 20, 30, 11, 22, 33, 255, 4, 5, 0, 6, 8, 77]);
 }

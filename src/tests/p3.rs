@@ -9,27 +9,37 @@ fn lay(w: usize, h: usize, spp: usize) -> Layout {
 }
 
 fn scratch_for<T: FloatSample>(l: Layout) -> Vec<u8> {
-    vec![0u8; scratch_len(l, T::WIDTH)]
+    vec![0u8; Predictor3::new(l).scratch_len(T::WIDTH)]
 }
 
 /// [`decode_to_planar`] with exactly-sized fresh scratch.
 fn dec<T: FloatSample>(src: &[u8], l: Layout, dst: &mut [T]) -> Result<()> {
-    decode_to_planar(src, l, dst, &mut scratch_for::<T>(l))
+    Predictor3::new(l).decode_to_planar(src, dst, &mut scratch_for::<T>(l))
 }
 
 /// [`encode_from_planar`] with exactly-sized fresh scratch.
 fn enc<T: FloatSample>(src: &[T], l: Layout, dst: &mut [u8]) -> Result<()> {
-    encode_from_planar(src, l, dst, &mut scratch_for::<T>(l))
+    Predictor3::new(l).encode_from_planar(src, dst, &mut scratch_for::<T>(l))
 }
 
 /// [`encode_chunky_in_place`] with exactly-sized fresh scratch.
 fn enc_chunky(buf: &mut [u8], l: Layout, w: FloatWidth, order: ByteOrder) -> Result<()> {
-    encode_chunky_in_place(buf, l, w, order, &mut vec![0u8; scratch_len(l, w)])
+    Predictor3::new(l).encode_chunky_in_place(
+        buf,
+        w,
+        order,
+        &mut vec![0u8; Predictor3::new(l).scratch_len(w)],
+    )
 }
 
 /// [`decode_chunky_in_place`] with exactly-sized fresh scratch.
 fn dec_chunky(buf: &mut [u8], l: Layout, w: FloatWidth, order: ByteOrder) -> Result<()> {
-    decode_chunky_in_place(buf, l, w, order, &mut vec![0u8; scratch_len(l, w)])
+    Predictor3::new(l).decode_chunky_in_place(
+        buf,
+        w,
+        order,
+        &mut vec![0u8; Predictor3::new(l).scratch_len(w)],
+    )
 }
 
 fn swap_elements(buf: &[u8], elem_bytes: usize) -> Vec<u8> {
@@ -191,7 +201,9 @@ fn f32_encode_matches_reference_and_decode_roundtrips_bit_exact() {
 
             let mut work = encoded.clone();
             let mut dec2 = vec![0f32; src.len()];
-            decode_to_planar_in_place(&mut work, l, &mut dec2).unwrap();
+            Predictor3::new(l)
+                .decode_to_planar_in_place(&mut work, &mut dec2)
+                .unwrap();
             assert_eq!(bits32(&dec2), bits32(&src), "in-place spp={spp} {w}x{h}");
         }
     }
@@ -217,7 +229,9 @@ fn f64_and_f16_roundtrip_bit_exact_across_shapes() {
             dec(&encoded, l, &mut decoded).unwrap();
             assert_eq!(bits64(&decoded), bits64(&src64));
             let mut dec_ip = vec![0f64; n];
-            decode_to_planar_in_place(&mut encoded, l, &mut dec_ip).unwrap();
+            Predictor3::new(l)
+                .decode_to_planar_in_place(&mut encoded, &mut dec_ip)
+                .unwrap();
             assert_eq!(bits64(&dec_ip), bits64(&src64));
 
             let src16: Vec<u16> = bytes(n * 2, n as u64 + 9)
@@ -232,7 +246,9 @@ fn f64_and_f16_roundtrip_bit_exact_across_shapes() {
             dec(&encoded, l, &mut decoded).unwrap();
             assert_eq!(decoded, src16);
             let mut dec_ip = vec![0u16; n];
-            decode_to_planar_in_place(&mut encoded, l, &mut dec_ip).unwrap();
+            Predictor3::new(l)
+                .decode_to_planar_in_place(&mut encoded, &mut dec_ip)
+                .unwrap();
             assert_eq!(dec_ip, src16);
         }
     }
@@ -332,22 +348,22 @@ fn decode_leaves_source_intact_and_oversized_dst_tail_untouched() {
 #[test]
 fn zero_area_layouts_are_noops() {
     for l in [lay(0, 3, 1), lay(3, 0, 2), lay(0, usize::MAX, 1)] {
-        let mut scratch = vec![0u8; scratch_len(l, FloatWidth::F64)];
+        let mut scratch = vec![0u8; Predictor3::new(l).scratch_len(FloatWidth::F64)];
         let mut empty: [u8; 0] = [];
         enc::<f32>(&[], l, &mut empty).unwrap();
         dec::<f32>(&[], l, &mut []).unwrap();
-        encode_chunky_in_place(
-            &mut empty,
-            l,
-            FloatWidth::F64,
-            ByteOrder::Little,
-            &mut scratch,
-        )
-        .unwrap();
-        decode_chunky_in_place(&mut empty, l, FloatWidth::F64, ByteOrder::Big, &mut scratch)
+        Predictor3::new(l)
+            .encode_chunky_in_place(&mut empty, FloatWidth::F64, ByteOrder::Little, &mut scratch)
             .unwrap();
-        decode_to_planar_in_place::<f64>(&mut [], l, &mut []).unwrap();
-        decode_to_planar_in_place::<u16>(&mut [], l, &mut []).unwrap();
+        Predictor3::new(l)
+            .decode_chunky_in_place(&mut empty, FloatWidth::F64, ByteOrder::Big, &mut scratch)
+            .unwrap();
+        Predictor3::new(l)
+            .decode_to_planar_in_place::<f64>(&mut [], &mut [])
+            .unwrap();
+        Predictor3::new(l)
+            .decode_to_planar_in_place::<u16>(&mut [], &mut [])
+            .unwrap();
     }
 }
 
@@ -389,7 +405,7 @@ fn short_buffers_are_reported_with_role_needed_and_got() {
         too_small(BufferRole::Input, 16, 15)
     );
     assert_eq!(
-        decode_to_planar_in_place(&mut [0; 63], l, &mut [0f64; 8]),
+        Predictor3::new(l).decode_to_planar_in_place(&mut [0; 63], &mut [0f64; 8]),
         too_small(BufferRole::Input, 64, 63)
     );
     assert_eq!(
@@ -412,7 +428,9 @@ fn hostile_truncated_buffers_never_panic() {
                 let src = vec![0u8; len];
                 assert!(dec(&src, l, &mut vec![0f32; n]).is_err());
                 assert!(
-                    decode_to_planar_in_place(&mut src.clone(), l, &mut vec![0f32; n]).is_err()
+                    Predictor3::new(l)
+                        .decode_to_planar_in_place(&mut src.clone(), &mut vec![0f32; n])
+                        .is_err()
                 );
                 assert!(
                     enc_chunky(&mut src.clone(), l, FloatWidth::F32, ByteOrder::Little).is_err()
@@ -446,19 +464,28 @@ const SHAPES: &[(usize, usize)] = &[
 
 #[test]
 fn scratch_len_is_one_scanline_for_every_layout() {
-    assert_eq!(scratch_len(lay(7, 99, 3), FloatWidth::F32), 7 * 3 * 4);
-    assert_eq!(scratch_len(lay(0, 5, 3), FloatWidth::F64), 0);
+    assert_eq!(
+        Predictor3::new(lay(7, 99, 3)).scratch_len(FloatWidth::F32),
+        7 * 3 * 4
+    );
+    assert_eq!(
+        Predictor3::new(lay(0, 5, 3)).scratch_len(FloatWidth::F64),
+        0
+    );
     // Zero height still needs a scanline: the buffer requirement does not depend on height.
-    assert_eq!(scratch_len(lay(5, 0, 3), FloatWidth::F16), 5 * 3 * 2);
+    assert_eq!(
+        Predictor3::new(lay(5, 0, 3)).scratch_len(FloatWidth::F16),
+        5 * 3 * 2
+    );
     for w in [
         FloatWidth::F16,
         FloatWidth::F32,
         FloatWidth::F64,
         FloatWidth::CF64,
     ] {
-        assert_eq!(scratch_len(lay(4, 4, 1), w), 4 * w.bytes());
+        assert_eq!(Predictor3::new(lay(4, 4, 1)).scratch_len(w), 4 * w.bytes());
         assert_eq!(
-            scratch_len(lay(4, 4, 1), w),
+            Predictor3::new(lay(4, 4, 1)).scratch_len(w),
             lay(4, 4, 1).float_row_bytes(w)
         );
     }
@@ -472,26 +499,56 @@ fn zero_height_still_validates_scratch() {
         needed: 20,
         got: 0,
     });
-    assert_eq!(decode_to_planar::<f32>(&[], l, &mut [], &mut []), need);
-    assert_eq!(encode_from_planar::<f32>(&[], l, &mut [], &mut []), need);
     assert_eq!(
-        encode_chunky_in_place(&mut [], l, FloatWidth::F32, ByteOrder::Little, &mut []),
+        Predictor3::new(l).decode_to_planar::<f32>(&[], &mut [], &mut []),
         need
     );
     assert_eq!(
-        decode_chunky_in_place(&mut [], l, FloatWidth::F32, ByteOrder::Big, &mut []),
+        Predictor3::new(l).encode_from_planar::<f32>(&[], &mut [], &mut []),
+        need
+    );
+    assert_eq!(
+        Predictor3::new(l).encode_chunky_in_place(
+            &mut [],
+            FloatWidth::F32,
+            ByteOrder::Little,
+            &mut []
+        ),
+        need
+    );
+    assert_eq!(
+        Predictor3::new(l).decode_chunky_in_place(
+            &mut [],
+            FloatWidth::F32,
+            ByteOrder::Big,
+            &mut []
+        ),
         need
     );
     let mut scratch = [0u8; 20];
-    decode_to_planar::<f32>(&[], l, &mut [], &mut scratch).unwrap();
-    encode_from_planar::<f32>(&[], l, &mut [], &mut scratch).unwrap();
-    encode_chunky_in_place(&mut [], l, FloatWidth::F32, ByteOrder::Little, &mut scratch).unwrap();
-    decode_chunky_in_place(&mut [], l, FloatWidth::F32, ByteOrder::Big, &mut scratch).unwrap();
+    Predictor3::new(l)
+        .decode_to_planar::<f32>(&[], &mut [], &mut scratch)
+        .unwrap();
+    Predictor3::new(l)
+        .encode_from_planar::<f32>(&[], &mut [], &mut scratch)
+        .unwrap();
+    Predictor3::new(l)
+        .encode_chunky_in_place(&mut [], FloatWidth::F32, ByteOrder::Little, &mut scratch)
+        .unwrap();
+    Predictor3::new(l)
+        .decode_chunky_in_place(&mut [], FloatWidth::F32, ByteOrder::Big, &mut scratch)
+        .unwrap();
     // Zero width needs no scratch at all.
     let l = lay(0, 4, 3);
-    decode_to_planar::<f32>(&[], l, &mut [], &mut []).unwrap();
-    encode_chunky_in_place(&mut [], l, FloatWidth::F64, ByteOrder::Little, &mut []).unwrap();
-    decode_chunky_in_place(&mut [], l, FloatWidth::F64, ByteOrder::Big, &mut []).unwrap();
+    Predictor3::new(l)
+        .decode_to_planar::<f32>(&[], &mut [], &mut [])
+        .unwrap();
+    Predictor3::new(l)
+        .encode_chunky_in_place(&mut [], FloatWidth::F64, ByteOrder::Little, &mut [])
+        .unwrap();
+    Predictor3::new(l)
+        .decode_chunky_in_place(&mut [], FloatWidth::F64, ByteOrder::Big, &mut [])
+        .unwrap();
 }
 
 #[test]
@@ -504,12 +561,17 @@ fn undersized_scratch_is_rejected_for_every_scratch_entry_point() {
         got: 15,
     });
     let mut f = [0f32; 8];
-    assert_eq!(decode_to_planar(&[0; 32], l, &mut f, &mut small), err);
-    assert_eq!(encode_from_planar(&f, l, &mut [0; 32], &mut small), err);
     assert_eq!(
-        encode_chunky_in_place(
+        Predictor3::new(l).decode_to_planar(&[0; 32], &mut f, &mut small),
+        err
+    );
+    assert_eq!(
+        Predictor3::new(l).encode_from_planar(&f, &mut [0; 32], &mut small),
+        err
+    );
+    assert_eq!(
+        Predictor3::new(l).encode_chunky_in_place(
             &mut [0; 32],
-            l,
             FloatWidth::F32,
             ByteOrder::Little,
             &mut small
@@ -517,7 +579,12 @@ fn undersized_scratch_is_rejected_for_every_scratch_entry_point() {
         err
     );
     assert_eq!(
-        decode_chunky_in_place(&mut [0; 32], l, FloatWidth::F32, ByteOrder::Big, &mut small),
+        Predictor3::new(l).decode_chunky_in_place(
+            &mut [0; 32],
+            FloatWidth::F32,
+            ByteOrder::Big,
+            &mut small
+        ),
         err
     );
 }
@@ -534,62 +601,64 @@ fn oversized_dirty_scratch_is_reused_and_its_tail_left_untouched() {
             let src = f32_tile(n, (w * 7 + h + spp) as u64);
             let le: Vec<[u8; 4]> = src.iter().map(|v| v.to_le_bytes()).collect();
             let want = ref_encode(&le, l);
-            let need = scratch_len(l, FloatWidth::F32);
+            let need = Predictor3::new(l).scratch_len(FloatWidth::F32);
             let mut scratch = vec![SENTINEL; need + 13];
             let mut encoded = vec![0u8; n * 4];
-            encode_from_planar(&src, l, &mut encoded, &mut scratch).unwrap();
+            Predictor3::new(l)
+                .encode_from_planar(&src, &mut encoded, &mut scratch)
+                .unwrap();
             assert_eq!(encoded, want, "encode_from_planar spp={spp} {w}x{h}");
             assert!(scratch[need..].iter().all(|&x| x == SENTINEL));
             let mut decoded = vec![0f32; n];
-            decode_to_planar(&encoded, l, &mut decoded, &mut scratch).unwrap();
+            Predictor3::new(l)
+                .decode_to_planar(&encoded, &mut decoded, &mut scratch)
+                .unwrap();
             assert_eq!(bits32(&decoded), bits32(&src), "decode spp={spp} {w}x{h}");
             assert!(scratch[need..].iter().all(|&x| x == SENTINEL));
             let mut buf = chunky(&src, l, f32::to_le_bytes);
             let orig_chunky = buf.clone();
-            encode_chunky_in_place(
-                &mut buf,
-                l,
-                FloatWidth::F32,
-                ByteOrder::Little,
-                &mut scratch,
-            )
-            .unwrap();
+            Predictor3::new(l)
+                .encode_chunky_in_place(&mut buf, FloatWidth::F32, ByteOrder::Little, &mut scratch)
+                .unwrap();
             assert_eq!(buf, want, "encode_chunky_in_place spp={spp} {w}x{h}");
             assert!(scratch[need..].iter().all(|&x| x == SENTINEL));
-            decode_chunky_in_place(
-                &mut buf,
-                l,
-                FloatWidth::F32,
-                ByteOrder::Little,
-                &mut scratch,
-            )
-            .unwrap();
+            Predictor3::new(l)
+                .decode_chunky_in_place(&mut buf, FloatWidth::F32, ByteOrder::Little, &mut scratch)
+                .unwrap();
             assert_eq!(buf, orig_chunky, "decode_chunky_in_place spp={spp} {w}x{h}");
             assert!(scratch[need..].iter().all(|&x| x == SENTINEL));
 
             // f64
             let src64: Vec<f64> = src.iter().map(|&v| f64::from(v) * 1.5).collect();
-            let need = scratch_len(l, FloatWidth::F64);
+            let need = Predictor3::new(l).scratch_len(FloatWidth::F64);
             let mut scratch = vec![SENTINEL; need + 5];
             let mut encoded = vec![0u8; n * 8];
-            encode_from_planar(&src64, l, &mut encoded, &mut scratch).unwrap();
+            Predictor3::new(l)
+                .encode_from_planar(&src64, &mut encoded, &mut scratch)
+                .unwrap();
             let le: Vec<[u8; 8]> = src64.iter().map(|v| v.to_le_bytes()).collect();
             assert_eq!(encoded, ref_encode(&le, l));
             let mut decoded = vec![0f64; n];
-            decode_to_planar(&encoded, l, &mut decoded, &mut scratch).unwrap();
+            Predictor3::new(l)
+                .decode_to_planar(&encoded, &mut decoded, &mut scratch)
+                .unwrap();
             assert_eq!(bits64(&decoded), bits64(&src64));
             assert!(scratch[need..].iter().all(|&x| x == SENTINEL));
 
             // f16 bits
             let src16: Vec<u16> = src.iter().map(|&v| f32_to_f16_bits(v)).collect();
-            let need = scratch_len(l, FloatWidth::F16);
+            let need = Predictor3::new(l).scratch_len(FloatWidth::F16);
             let mut scratch = vec![SENTINEL; need + 3];
             let mut encoded = vec![0u8; n * 2];
-            encode_from_planar(&src16, l, &mut encoded, &mut scratch).unwrap();
+            Predictor3::new(l)
+                .encode_from_planar(&src16, &mut encoded, &mut scratch)
+                .unwrap();
             let le: Vec<[u8; 2]> = src16.iter().map(|v| v.to_le_bytes()).collect();
             assert_eq!(encoded, ref_encode(&le, l));
             let mut decoded = vec![0u16; n];
-            decode_to_planar(&encoded, l, &mut decoded, &mut scratch).unwrap();
+            Predictor3::new(l)
+                .decode_to_planar(&encoded, &mut decoded, &mut scratch)
+                .unwrap();
             assert_eq!(decoded, src16);
             assert!(scratch[need..].iter().all(|&x| x == SENTINEL));
         }
@@ -600,7 +669,7 @@ fn oversized_dirty_scratch_is_reused_and_its_tail_left_untouched() {
 fn short_scratch_is_rejected_before_any_output_is_written() {
     let l = lay(9, 2, 3);
     let n = 9 * 2 * 3;
-    let row = scratch_len(l, FloatWidth::F32);
+    let row = Predictor3::new(l).scratch_len(FloatWidth::F32);
     let short = Err(Error::BufferTooSmall {
         buffer: BufferRole::Scratch,
         needed: row,
@@ -612,21 +681,26 @@ fn short_scratch_is_rejected_before_any_output_is_written() {
 
     let mut scratch = vec![0u8; row - 1];
     let mut dst = vec![0x55u8; n * 4];
-    assert_eq!(encode_from_planar(&src, l, &mut dst, &mut scratch), short);
+    assert_eq!(
+        Predictor3::new(l).encode_from_planar(&src, &mut dst, &mut scratch),
+        short
+    );
     assert!(
         dst.iter().all(|&b| b == 0x55),
         "dst written before scratch check"
     );
 
     let mut out = vec![7.0f32; n];
-    assert_eq!(decode_to_planar(&encoded, l, &mut out, &mut scratch), short);
+    assert_eq!(
+        Predictor3::new(l).decode_to_planar(&encoded, &mut out, &mut scratch),
+        short
+    );
     assert!(out.iter().all(|&v| v == 7.0));
 
     let mut buf = encoded.clone();
     assert_eq!(
-        encode_chunky_in_place(
+        Predictor3::new(l).encode_chunky_in_place(
             &mut buf,
-            l,
             FloatWidth::F32,
             ByteOrder::Little,
             &mut scratch
@@ -635,15 +709,36 @@ fn short_scratch_is_rejected_before_any_output_is_written() {
     );
     assert_eq!(buf, encoded);
     assert_eq!(
-        decode_chunky_in_place(&mut buf, l, FloatWidth::F32, ByteOrder::Big, &mut scratch),
+        Predictor3::new(l).decode_chunky_in_place(
+            &mut buf,
+            FloatWidth::F32,
+            ByteOrder::Big,
+            &mut scratch
+        ),
         short
     );
     assert_eq!(buf, encoded);
 
-    assert!(decode_to_planar(&[0; 432], l, &mut [0f64; 54], &mut [0; 215]).is_err());
-    assert!(decode_to_planar(&[0; 108], l, &mut [0u16; 54], &mut [0; 53]).is_err());
-    assert!(encode_from_planar(&[0u16; 54], l, &mut [0; 108], &mut []).is_err());
-    assert!(encode_from_planar(&[0f64; 54], l, &mut [0; 432], &mut []).is_err());
+    assert!(
+        Predictor3::new(l)
+            .decode_to_planar(&[0; 432], &mut [0f64; 54], &mut [0; 215])
+            .is_err()
+    );
+    assert!(
+        Predictor3::new(l)
+            .decode_to_planar(&[0; 108], &mut [0u16; 54], &mut [0; 53])
+            .is_err()
+    );
+    assert!(
+        Predictor3::new(l)
+            .encode_from_planar(&[0u16; 54], &mut [0; 108], &mut [])
+            .is_err()
+    );
+    assert!(
+        Predictor3::new(l)
+            .encode_from_planar(&[0f64; 54], &mut [0; 432], &mut [])
+            .is_err()
+    );
 }
 
 #[test]
@@ -659,33 +754,48 @@ fn hostile_layouts_with_tiny_buffers_are_rejected() {
         // A tiny scratch: sizing it with `scratch_len` here would itself be a huge allocation.
         let mut scratch = [0u8; 64];
         assert!(matches!(
-            decode_to_planar(&[0; 64], l, &mut [0f32; 16], &mut scratch),
+            Predictor3::new(l).decode_to_planar(&[0; 64], &mut [0f32; 16], &mut scratch),
             Err(Error::BufferTooSmall { .. })
         ));
-        assert!(decode_to_planar(&[0; 64], l, &mut [0f64; 8], &mut scratch).is_err());
-        assert!(decode_to_planar(&[0; 64], l, &mut [0u16; 32], &mut scratch).is_err());
-        assert!(decode_to_planar_in_place(&mut [0; 64], l, &mut [0f32; 16]).is_err());
-        assert!(encode_from_planar(&[0f32; 16], l, &mut [0; 64], &mut scratch).is_err());
-        assert!(encode_from_planar(&[0f64; 8], l, &mut [0; 64], &mut scratch).is_err());
         assert!(
-            encode_chunky_in_place(
-                &mut [0; 64],
-                l,
-                FloatWidth::F32,
-                ByteOrder::Little,
-                &mut scratch
-            )
-            .is_err()
+            Predictor3::new(l)
+                .decode_to_planar(&[0; 64], &mut [0f64; 8], &mut scratch)
+                .is_err()
         );
         assert!(
-            decode_chunky_in_place(
-                &mut [0; 64],
-                l,
-                FloatWidth::F32,
-                ByteOrder::Big,
-                &mut scratch
-            )
-            .is_err()
+            Predictor3::new(l)
+                .decode_to_planar(&[0; 64], &mut [0u16; 32], &mut scratch)
+                .is_err()
+        );
+        assert!(
+            Predictor3::new(l)
+                .decode_to_planar_in_place(&mut [0; 64], &mut [0f32; 16])
+                .is_err()
+        );
+        assert!(
+            Predictor3::new(l)
+                .encode_from_planar(&[0f32; 16], &mut [0; 64], &mut scratch)
+                .is_err()
+        );
+        assert!(
+            Predictor3::new(l)
+                .encode_from_planar(&[0f64; 8], &mut [0; 64], &mut scratch)
+                .is_err()
+        );
+        assert!(
+            Predictor3::new(l)
+                .encode_chunky_in_place(
+                    &mut [0; 64],
+                    FloatWidth::F32,
+                    ByteOrder::Little,
+                    &mut scratch
+                )
+                .is_err()
+        );
+        assert!(
+            Predictor3::new(l)
+                .decode_chunky_in_place(&mut [0; 64], FloatWidth::F32, ByteOrder::Big, &mut scratch)
+                .is_err()
         );
     }
 }
@@ -721,7 +831,9 @@ fn misaligned_byte_buffers_encode_and_decode_identically_with_untouched_margins(
                 );
 
                 let mut dec2 = vec![0f32; n];
-                decode_to_planar_in_place(&mut backing[off..off + len], l, &mut dec2).unwrap();
+                Predictor3::new(l)
+                    .decode_to_planar_in_place(&mut backing[off..off + len], &mut dec2)
+                    .unwrap();
                 assert_eq!(
                     bits32(&dec2),
                     bits32(&src),
@@ -770,7 +882,7 @@ fn row_wise_and_row_codec_match_whole_tile_bit_for_bit() {
         for &(w, h) in &[(0, 3), (1, 2), (7, 3), (16, 2), (33, 3), (64, 2)] {
             let l = lay(w, h, spp);
             let row_l = Layout::row(w, spp).unwrap();
-            let codec = RowCodec::new(l);
+            let codec = Predictor3::new(l);
             assert_eq!(codec.width(), w);
             assert_eq!(codec.samples_per_pixel(), spp);
             assert_eq!(codec.samples_per_row(), w * spp);
@@ -789,7 +901,9 @@ fn row_wise_and_row_codec_match_whole_tile_bit_for_bit() {
                 codec.scratch_len_for::<f32>(),
                 codec.scratch_len(FloatWidth::F32)
             );
-            encode_from_planar(&src32, l, &mut tile_enc, &mut scratch).unwrap();
+            Predictor3::new(l)
+                .encode_from_planar(&src32, &mut tile_enc, &mut scratch)
+                .unwrap();
 
             let rb = codec.row_bytes_for::<f32>();
             let chunky_le = ChunkyRowCodec::new(l, FloatWidth::F32, ByteOrder::Little);
@@ -833,7 +947,7 @@ fn row_wise_and_row_codec_match_whole_tile_bit_for_bit() {
                     .unwrap();
                 assert_eq!(bits32(&row_dec_ip), bits32(&row_planar));
 
-                // Chunky in-place row encode & decode (LE and BE) via RowCodec & ChunkyRowCodec
+                // Chunky in-place row encode & decode (LE and BE) via Predictor3 & ChunkyRowCodec
                 let mut orig_le = Vec::with_capacity(rb);
                 for x in 0..w {
                     for b in 0..spp {
@@ -872,32 +986,34 @@ fn row_wise_and_row_codec_match_whole_tile_bit_for_bit() {
                 assert_eq!(be_row, orig_be);
 
                 // Free-function chunky row encode/decode
-                let mut free_row = orig_be.clone();
-                encode_row_chunky_in_place(
-                    &mut free_row,
-                    row_l,
-                    FloatWidth::F32,
-                    ByteOrder::Big,
-                    &mut scratch,
-                )
-                .unwrap();
-                assert_eq!(free_row, enc_slice);
-                decode_row_chunky_in_place(
-                    &mut free_row,
-                    row_l,
-                    FloatWidth::F32,
-                    ByteOrder::Big,
-                    &mut scratch,
-                )
-                .unwrap();
-                assert_eq!(free_row, orig_be);
+                let mut row_be = orig_be.clone();
+                Predictor3::new(row_l)
+                    .encode_row_chunky_in_place(
+                        &mut row_be,
+                        FloatWidth::F32,
+                        ByteOrder::Big,
+                        &mut scratch,
+                    )
+                    .unwrap();
+                assert_eq!(row_be, enc_slice);
+                Predictor3::new(row_l)
+                    .decode_row_chunky_in_place(
+                        &mut row_be,
+                        FloatWidth::F32,
+                        ByteOrder::Big,
+                        &mut scratch,
+                    )
+                    .unwrap();
+                assert_eq!(row_be, orig_be);
             }
 
-            // f64 + f16 via free row functions (with trailing sentinel bytes)
+            // f64 + f16 via row methods (with trailing sentinel bytes)
             let src64: Vec<f64> = src32.iter().map(|&v| f64::from(v) * 1.25).collect();
             let mut tile64 = vec![0u8; l.float_byte_len(FloatWidth::F64)];
-            let mut scratch64 = vec![0u8; scratch_len(l, FloatWidth::F64)];
-            encode_from_planar(&src64, l, &mut tile64, &mut scratch64).unwrap();
+            let mut scratch64 = vec![0u8; Predictor3::new(l).scratch_len(FloatWidth::F64)];
+            Predictor3::new(l)
+                .encode_from_planar(&src64, &mut tile64, &mut scratch64)
+                .unwrap();
             let rb64 = codec.row_bytes_for::<f64>();
             for y in 0..h {
                 let mut row_in = vec![0f64; w * spp];
@@ -907,12 +1023,16 @@ fn row_wise_and_row_codec_match_whole_tile_bit_for_bit() {
                     }
                 }
                 let mut enc_row = vec![0xCCu8; rb64 + 5];
-                encode_row_from_planar(&row_in, row_l, &mut enc_row, &mut scratch64).unwrap();
+                Predictor3::new(row_l)
+                    .encode_row_from_planar(&row_in, &mut enc_row, &mut scratch64)
+                    .unwrap();
                 assert_eq!(&enc_row[..rb64], &tile64[y * rb64..(y + 1) * rb64]);
                 assert!(enc_row[rb64..].iter().all(|&b| b == 0xCC));
 
                 let mut dec_row = vec![f64::from_bits(0xDEAD_BEEF_CAFE_BABE); w * spp + 3];
-                decode_row_to_planar(&enc_row, row_l, &mut dec_row, &mut scratch64).unwrap();
+                Predictor3::new(row_l)
+                    .decode_row_to_planar(&enc_row, &mut dec_row, &mut scratch64)
+                    .unwrap();
                 assert_eq!(bits64(&dec_row[..w * spp]), bits64(&row_in));
                 assert!(
                     dec_row[w * spp..]
@@ -921,15 +1041,19 @@ fn row_wise_and_row_codec_match_whole_tile_bit_for_bit() {
                 );
 
                 let mut dec_ip = vec![0f64; w * spp];
-                decode_row_to_planar_in_place(&mut enc_row, row_l, &mut dec_ip).unwrap();
+                Predictor3::new(row_l)
+                    .decode_row_to_planar_in_place(&mut enc_row, &mut dec_ip)
+                    .unwrap();
                 assert_eq!(bits64(&dec_ip), bits64(&row_in));
                 assert!(enc_row[rb64..].iter().all(|&b| b == 0xCC));
             }
 
             let src16: Vec<u16> = src32.iter().map(|&v| f32_to_f16_bits(v)).collect();
             let mut tile16 = vec![0u8; l.float_byte_len(FloatWidth::F16)];
-            let mut scratch16 = vec![0u8; scratch_len(l, FloatWidth::F16)];
-            encode_from_planar(&src16, l, &mut tile16, &mut scratch16).unwrap();
+            let mut scratch16 = vec![0u8; Predictor3::new(l).scratch_len(FloatWidth::F16)];
+            Predictor3::new(l)
+                .encode_from_planar(&src16, &mut tile16, &mut scratch16)
+                .unwrap();
             let rb16 = codec.row_bytes_for::<u16>();
             for y in 0..h {
                 let mut row_in = vec![0u16; w * spp];
@@ -939,13 +1063,19 @@ fn row_wise_and_row_codec_match_whole_tile_bit_for_bit() {
                     }
                 }
                 let mut enc_row = vec![0u8; rb16];
-                encode_row_from_planar(&row_in, row_l, &mut enc_row, &mut scratch16).unwrap();
+                Predictor3::new(row_l)
+                    .encode_row_from_planar(&row_in, &mut enc_row, &mut scratch16)
+                    .unwrap();
                 assert_eq!(enc_row, &tile16[y * rb16..(y + 1) * rb16]);
                 let mut dec_row = vec![0u16; w * spp];
-                decode_row_to_planar(&enc_row, row_l, &mut dec_row, &mut scratch16).unwrap();
+                Predictor3::new(row_l)
+                    .decode_row_to_planar(&enc_row, &mut dec_row, &mut scratch16)
+                    .unwrap();
                 assert_eq!(dec_row, row_in);
                 let mut dec_ip = vec![0u16; w * spp];
-                decode_row_to_planar_in_place(&mut enc_row, row_l, &mut dec_ip).unwrap();
+                Predictor3::new(row_l)
+                    .decode_row_to_planar_in_place(&mut enc_row, &mut dec_ip)
+                    .unwrap();
                 assert_eq!(dec_ip, row_in);
             }
         }
@@ -964,7 +1094,7 @@ fn row_wise_rejects_short_buffers_without_writing() {
 
     // Short src
     assert_eq!(
-        decode_row_to_planar(&vec![0u8; rb - 1], l, &mut dst_f, &mut scratch),
+        Predictor3::new(l).decode_row_to_planar(&vec![0u8; rb - 1], &mut dst_f, &mut scratch),
         Err(Error::BufferTooSmall {
             buffer: BufferRole::Input,
             needed: rb,
@@ -973,7 +1103,11 @@ fn row_wise_rejects_short_buffers_without_writing() {
     );
     // Short dst
     assert_eq!(
-        decode_row_to_planar(&vec![0u8; rb], l, &mut dst_f[..spr - 1], &mut scratch),
+        Predictor3::new(l).decode_row_to_planar(
+            &vec![0u8; rb],
+            &mut dst_f[..spr - 1],
+            &mut scratch
+        ),
         Err(Error::BufferTooSmall {
             buffer: BufferRole::Output,
             needed: spr,
@@ -982,7 +1116,7 @@ fn row_wise_rejects_short_buffers_without_writing() {
     );
     // Short scratch
     assert_eq!(
-        decode_row_to_planar(&vec![0u8; rb], l, &mut dst_f, &mut short_scratch),
+        Predictor3::new(l).decode_row_to_planar(&vec![0u8; rb], &mut dst_f, &mut short_scratch),
         Err(Error::BufferTooSmall {
             buffer: BufferRole::Scratch,
             needed: rb,
@@ -994,7 +1128,7 @@ fn row_wise_rejects_short_buffers_without_writing() {
     // In-place decode short buf / short dst
     let mut ip_buf = vec![0x33u8; rb];
     assert_eq!(
-        decode_row_to_planar_in_place(&mut ip_buf[..rb - 1], l, &mut dst_f),
+        Predictor3::new(l).decode_row_to_planar_in_place(&mut ip_buf[..rb - 1], &mut dst_f),
         Err(Error::BufferTooSmall {
             buffer: BufferRole::Input,
             needed: rb,
@@ -1002,7 +1136,7 @@ fn row_wise_rejects_short_buffers_without_writing() {
         })
     );
     assert_eq!(
-        decode_row_to_planar_in_place(&mut ip_buf, l, &mut dst_f[..spr - 1]),
+        Predictor3::new(l).decode_row_to_planar_in_place(&mut ip_buf, &mut dst_f[..spr - 1]),
         Err(Error::BufferTooSmall {
             buffer: BufferRole::Output,
             needed: spr,
@@ -1014,7 +1148,7 @@ fn row_wise_rejects_short_buffers_without_writing() {
 
     // Encode/decode short scratch / dst / src
     assert_eq!(
-        encode_row_from_planar(&dst_f, l, &mut dst_b, &mut short_scratch),
+        Predictor3::new(l).encode_row_from_planar(&dst_f, &mut dst_b, &mut short_scratch),
         Err(Error::BufferTooSmall {
             buffer: BufferRole::Scratch,
             needed: rb,
@@ -1022,9 +1156,8 @@ fn row_wise_rejects_short_buffers_without_writing() {
         })
     );
     assert_eq!(
-        encode_row_chunky_in_place(
+        Predictor3::new(l).encode_row_chunky_in_place(
             &mut dst_b,
-            l,
             FloatWidth::F32,
             ByteOrder::Little,
             &mut short_scratch
@@ -1036,9 +1169,8 @@ fn row_wise_rejects_short_buffers_without_writing() {
         })
     );
     assert_eq!(
-        decode_row_chunky_in_place(
+        Predictor3::new(l).decode_row_chunky_in_place(
             &mut dst_b,
-            l,
             FloatWidth::F32,
             ByteOrder::Big,
             &mut short_scratch
@@ -1050,9 +1182,8 @@ fn row_wise_rejects_short_buffers_without_writing() {
         })
     );
     assert_eq!(
-        decode_row_chunky_in_place(
+        Predictor3::new(l).decode_row_chunky_in_place(
             &mut dst_b[..rb - 1],
-            l,
             FloatWidth::F32,
             ByteOrder::Big,
             &mut scratch
@@ -1076,7 +1207,7 @@ fn row_wise_misaligned_subslices_leave_guard_margins_untouched() {
     for spp in [1usize, 3, 4] {
         for w in thin(&[1usize, 7, 15, 16, 17, 32, 33, 48, 49], 3) {
             let l = Layout::row(w, spp).unwrap();
-            let codec = RowCodec::new(l);
+            let codec = Predictor3::new(l);
             let spr = codec.samples_per_row();
 
             // f32
@@ -1269,7 +1400,7 @@ fn cf64_differential_roundtrip_across_spp_widths_and_byte_orders() {
             let rb = l.float_row_bytes(FloatWidth::CF64);
             assert_eq!(total, w * h * spp * 16);
             assert_eq!(rb, w * spp * 16);
-            assert_eq!(scratch_len(l, FloatWidth::CF64), rb);
+            assert_eq!(Predictor3::new(l).scratch_len(FloatWidth::CF64), rb);
 
             let orig_le = bytes(total, (w * 37 + spp * 13 + 7) as u64);
             let orig_be = swap_elements(&orig_le, 8);
@@ -1284,12 +1415,14 @@ fn cf64_differential_roundtrip_across_spp_widths_and_byte_orders() {
                 // Whole-tile chunky in-place
                 let mut tile = orig.clone();
                 let mut scratch = vec![0xA5u8; rb + 11];
-                encode_chunky_in_place(&mut tile, l, FloatWidth::CF64, order, &mut scratch)
+                Predictor3::new(l)
+                    .encode_chunky_in_place(&mut tile, FloatWidth::CF64, order, &mut scratch)
                     .unwrap();
                 assert_eq!(tile, want, "tile encode w={w} spp={spp} {order:?}");
                 assert!(scratch[rb..].iter().all(|&b| b == 0xA5));
 
-                decode_chunky_in_place(&mut tile, l, FloatWidth::CF64, order, &mut scratch)
+                Predictor3::new(l)
+                    .decode_chunky_in_place(&mut tile, FloatWidth::CF64, order, &mut scratch)
                     .unwrap();
                 assert_eq!(tile, *orig, "tile decode w={w} spp={spp} {order:?}");
                 assert!(scratch[rb..].iter().all(|&b| b == 0xA5));
@@ -1325,30 +1458,20 @@ fn cf64_differential_roundtrip_across_spp_widths_and_byte_orders() {
                     codec.decode_row_in_place(&mut [], &mut scratch).unwrap();
                 }
 
-                // Single-row free functions + RowCodec
+                // Single-row Predictor3 methods
                 if rb > 0 {
-                    let row_codec = RowCodec::new(row_l);
+                    let row_codec = Predictor3::new(row_l);
                     assert_eq!(row_codec.row_bytes(FloatWidth::CF64), rb);
                     assert_eq!(row_codec.scratch_len(FloatWidth::CF64), rb);
 
                     let mut r = orig[..rb].to_vec();
-                    encode_row_chunky_in_place(
-                        &mut r,
-                        row_l,
-                        FloatWidth::CF64,
-                        order,
-                        &mut scratch,
-                    )
-                    .unwrap();
+                    Predictor3::new(row_l)
+                        .encode_row_chunky_in_place(&mut r, FloatWidth::CF64, order, &mut scratch)
+                        .unwrap();
                     assert_eq!(r, want[..rb]);
-                    decode_row_chunky_in_place(
-                        &mut r,
-                        row_l,
-                        FloatWidth::CF64,
-                        order,
-                        &mut scratch,
-                    )
-                    .unwrap();
+                    Predictor3::new(row_l)
+                        .decode_row_chunky_in_place(&mut r, FloatWidth::CF64, order, &mut scratch)
+                        .unwrap();
                     assert_eq!(r, orig[..rb]);
                 }
             }
@@ -1369,26 +1492,26 @@ fn cf64_misaligned_buffers_and_short_buffer_errors() {
         let mut backing = vec![PAD; off + total + 13];
         backing[off..off + total].copy_from_slice(&orig);
         let mut scratch = vec![PAD; off + rb + 7];
-        encode_chunky_in_place(
-            &mut backing[off..],
-            l,
-            FloatWidth::CF64,
-            ByteOrder::Little,
-            &mut scratch[off..],
-        )
-        .unwrap();
+        Predictor3::new(l)
+            .encode_chunky_in_place(
+                &mut backing[off..],
+                FloatWidth::CF64,
+                ByteOrder::Little,
+                &mut scratch[off..],
+            )
+            .unwrap();
         assert_eq!(&backing[off..off + total], &want[..]);
         assert!(backing[..off].iter().all(|&b| b == PAD));
         assert!(backing[off + total..].iter().all(|&b| b == PAD));
 
-        decode_chunky_in_place(
-            &mut backing[off..],
-            l,
-            FloatWidth::CF64,
-            ByteOrder::Little,
-            &mut scratch[off..],
-        )
-        .unwrap();
+        Predictor3::new(l)
+            .decode_chunky_in_place(
+                &mut backing[off..],
+                FloatWidth::CF64,
+                ByteOrder::Little,
+                &mut scratch[off..],
+            )
+            .unwrap();
         assert_eq!(&backing[off..off + total], &orig[..]);
         assert!(backing[..off].iter().all(|&b| b == PAD));
         assert!(backing[off + total..].iter().all(|&b| b == PAD));
@@ -1398,9 +1521,8 @@ fn cf64_misaligned_buffers_and_short_buffer_errors() {
     let mut short_buf = vec![0x77u8; total - 1];
     let mut scratch = vec![0u8; rb];
     assert_eq!(
-        encode_chunky_in_place(
+        Predictor3::new(l).encode_chunky_in_place(
             &mut short_buf,
-            l,
             FloatWidth::CF64,
             ByteOrder::Little,
             &mut scratch
@@ -1416,9 +1538,8 @@ fn cf64_misaligned_buffers_and_short_buffer_errors() {
     let mut full_buf = vec![0x88u8; total];
     let mut short_scratch = vec![0u8; rb - 1];
     assert_eq!(
-        decode_chunky_in_place(
+        Predictor3::new(l).decode_chunky_in_place(
             &mut full_buf,
-            l,
             FloatWidth::CF64,
             ByteOrder::Big,
             &mut short_scratch
@@ -1464,15 +1585,10 @@ fn chunky_into_matches_in_place() {
                     dec_chunky(&mut expected, layout, width, order).unwrap();
                     let mut scratch = vec![0xaa; r + 3];
                     let mut dst = vec![0xcc; n + 3];
-                    decode_chunky_into(
-                        &src[1..],
-                        &mut dst[1..],
-                        layout,
-                        width,
-                        order,
-                        &mut scratch[1..],
-                    )
-                    .unwrap();
+                    let predictor = Predictor3::new(layout);
+                    predictor
+                        .decode(&src[1..], &mut dst[1..], width, order, &mut scratch[1..])
+                        .unwrap();
                     assert_eq!(&dst[1..=n], expected);
                     assert_eq!(dst[0], 0xcc);
                     assert_eq!(&dst[n + 1..], &[0xcc; 2]);
@@ -1480,6 +1596,18 @@ fn chunky_into_matches_in_place() {
                         let mut row = vec![0xdd; r + 2];
                         codec
                             .decode_row_into(&src[1 + y * r..], &mut row, &mut scratch[1..])
+                            .unwrap();
+                        assert_eq!(&row[..r], &expected[y * r..(y + 1) * r]);
+                        assert_eq!(&row[r..], &[0xdd; 2]);
+                        row.fill(0xdd);
+                        predictor
+                            .decode_row(
+                                &src[1 + y * r..],
+                                &mut row,
+                                width,
+                                order,
+                                &mut scratch[1..],
+                            )
                             .unwrap();
                         assert_eq!(&row[..r], &expected[y * r..(y + 1) * r]);
                         assert_eq!(&row[r..], &[0xdd; 2]);
@@ -1513,7 +1641,7 @@ fn chunky_into_validates_before_writing() {
                 let result = if single {
                     codec.decode_row_into(&src, &mut dst, &mut scratch)
                 } else {
-                    decode_chunky_into(&src, &mut dst, layout, width, order, &mut scratch)
+                    Predictor3::new(layout).decode(&src, &mut dst, width, order, &mut scratch)
                 };
                 assert_eq!(
                     result,

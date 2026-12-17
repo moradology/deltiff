@@ -59,7 +59,7 @@ fn check_copy_and_p2(input: &[f32], width: usize, offset: usize, nodata: Option<
     let mut dst = vec![42.; input.len()];
     let mut raw = vec![0xa5; offset];
     raw.extend(input.iter().flat_map(|x| x.to_le_bytes()));
-    let stat = stats::copy_f32_le_with_stats(&raw[offset..], &mut dst, nodata).unwrap();
+    let stat = stats::copy_le(&raw[offset..], &mut dst, nodata).unwrap();
     verify_band(
         input,
         nodata,
@@ -82,14 +82,8 @@ fn check_copy_and_p2(input: &[f32], width: usize, offset: usize, nodata: Option<
             }
         }
         dst.fill(42.);
-        let stat = stats::decode_f32_predictor2_with_stats(
-            &deltas[offset..],
-            layout,
-            order,
-            nodata,
-            &mut dst,
-        )
-        .unwrap();
+        let stat =
+            stats::decode_predictor2(&deltas[offset..], layout, &mut dst, order, nodata).unwrap();
         verify_band(
             input,
             nodata,
@@ -123,14 +117,8 @@ fn check_p3(input: &[Vec<f32>], width: usize, offset: usize, nodata: Option<f32>
     let mut dst = vec![vec![42.; pixels]; bands];
     let mut slices: Vec<_> = dst.iter_mut().map(Vec::as_mut_slice).collect();
     let mut stats = vec![F32Stats::EMPTY; bands];
-    stats::decode_f32_predictor3_to_planar_with_stats(
-        &mut raw[offset..],
-        layout,
-        nodata,
-        &mut slices,
-        &mut stats,
-    )
-    .unwrap();
+    stats::decode_predictor3_in_place(&mut raw[offset..], layout, &mut slices, &mut stats, nodata)
+        .unwrap();
     assert!(raw[..offset].iter().all(|&v| v == 0xa5));
     for b in 0..bands {
         verify_band(
@@ -255,29 +243,26 @@ fn multiband_predictor3_to_planar_with_stats_matches_scalar_reference() {
 
 #[test]
 fn empty_decodes_return_empty_stats() {
-    assert_eq!(
-        stats::copy_f32_le_with_stats(&[], &mut [], None),
-        Ok(F32Stats::EMPTY)
-    );
+    assert_eq!(stats::copy_le(&[], &mut [], None), Ok(F32Stats::EMPTY));
     let mut prior = F32Stats::EMPTY;
     prior.any_nodata = true;
     for (w, h) in [(0, 0), (0, 2), (17, 0)] {
         let layout = Layout::new(w, h, 1).unwrap();
         for order in [ByteOrder::Little, ByteOrder::Big] {
             assert_eq!(
-                stats::decode_f32_predictor2_with_stats(&[], layout, order, None, &mut []),
+                stats::decode_predictor2(&[], layout, &mut [], order, None),
                 Ok(F32Stats::EMPTY)
             );
         }
         for bands in 1..=5 {
             let mut dst: Vec<&mut [f32]> = (0..bands).map(|_| &mut [][..]).collect();
             let mut got = vec![prior; bands + 1];
-            stats::decode_f32_predictor3_to_planar_with_stats(
+            stats::decode_predictor3_in_place(
                 &mut [],
                 Layout::new(w, h, bands).unwrap(),
-                None,
                 &mut dst,
                 &mut got,
+                None,
             )
             .unwrap();
             assert_eq!(got[..bands], vec![F32Stats::EMPTY; bands]);
@@ -299,17 +284,14 @@ fn copy_and_predictor2_reject_short_buffers_before_writing() {
     let mut dst = [42.; 2];
     let layout = Layout::new(2, 1, 1).unwrap();
     let short_src = Err(short(BufferRole::Input, 8, 7));
-    assert_eq!(
-        stats::copy_f32_le_with_stats(&[0; 7], &mut dst, None),
-        short_src
-    );
+    assert_eq!(stats::copy_le(&[0; 7], &mut dst, None), short_src);
     for order in [ByteOrder::Little, ByteOrder::Big] {
         assert_eq!(
-            stats::decode_f32_predictor2_with_stats(&[0; 7], layout, order, None, &mut dst),
+            stats::decode_predictor2(&[0; 7], layout, &mut dst, order, None),
             short_src
         );
         assert_eq!(
-            stats::decode_f32_predictor2_with_stats(&[0; 8], layout, order, None, &mut dst[..1]),
+            stats::decode_predictor2(&[0; 8], layout, &mut dst[..1], order, None),
             Err(short(BufferRole::Output, 2, 1))
         );
     }
@@ -333,12 +315,12 @@ fn predictor3_rejects_short_buffers_before_mutating_any_band() {
         let mut dst = [&mut first[..], &mut last[..last_len]];
         let mut got = [prior; 2];
         assert_eq!(
-            stats::decode_f32_predictor3_to_planar_with_stats(
+            stats::decode_predictor3_in_place(
                 &mut raw[..bytes],
                 layout,
-                None,
                 &mut dst[..bands],
                 &mut got[..slots],
+                None
             ),
             Err(error)
         );
@@ -360,14 +342,8 @@ fn multiband_predictor3_stats_accepts_max_width_zero_height_layout() {
     let mut b0 = [];
     let mut b1 = [];
     let mut stats = [F32Stats::EMPTY; 2];
-    stats::decode_f32_predictor3_to_planar_with_stats(
-        &mut raw,
-        layout,
-        None,
-        &mut [&mut b0, &mut b1],
-        &mut stats,
-    )
-    .unwrap();
+    stats::decode_predictor3_in_place(&mut raw, layout, &mut [&mut b0, &mut b1], &mut stats, None)
+        .unwrap();
     assert_eq!(stats, [F32Stats::EMPTY; 2]);
 }
 
@@ -377,14 +353,8 @@ fn predictor2_stats_rejects_multiband_with_unsupported_samples_per_pixel() {
         let layout = Layout::new(2, 1, spp).unwrap();
         let src = vec![0u8; 2 * spp * 4];
         let mut dst = vec![0.0f32; 2 * spp];
-        let err = stats::decode_f32_predictor2_with_stats(
-            &src,
-            layout,
-            ByteOrder::Little,
-            None,
-            &mut dst,
-        )
-        .unwrap_err();
+        let err =
+            stats::decode_predictor2(&src, layout, &mut dst, ByteOrder::Little, None).unwrap_err();
         assert_eq!(err, Error::UnsupportedSamplesPerPixel { got: spp });
     }
 }
@@ -397,10 +367,10 @@ fn f32_stats_range_reports_min_max_only_when_valid() {
         .iter()
         .flat_map(|v| v.to_le_bytes())
         .collect();
-    let st = stats::copy_f32_le_with_stats(&src, &mut dst, None).unwrap();
+    let st = stats::copy_le(&src, &mut dst, None).unwrap();
     assert_eq!(st.range(), Some((-1.5, 2.0)));
     let nan = f32::NAN.to_le_bytes();
-    let st = stats::copy_f32_le_with_stats(&nan, &mut dst[..1], None).unwrap();
+    let st = stats::copy_le(&nan, &mut dst[..1], None).unwrap();
     assert!(st.any_nodata);
     assert_eq!(st.range(), None);
 }
