@@ -33,14 +33,13 @@ fn verify_band(
 ) {
     assert_eq!(decoded.len(), input.len());
     let mut expected = F32Stats::EMPTY;
-    let mut valid = 0;
     for (i, (&v, &got)) in input.iter().zip(decoded).enumerate() {
         if v.is_nan() || Some(v) == nodata {
             assert_eq!(got.to_bits(), f32::NAN.to_bits(), "{context} sample {i}");
             expected.any_nodata = true;
         } else {
             assert_eq!(got.to_bits(), v.to_bits(), "{context} sample {i}");
-            valid += 1;
+            expected.any_valid = true;
             // f32::min/max and PartialEq don't distinguish zero signs reliably.
             if v < expected.min || (v == 0.0 && expected.min == 0.0 && v.is_sign_negative()) {
                 expected.min = v;
@@ -50,13 +49,6 @@ fn verify_band(
             }
         }
     }
-    // Counts are observable in the normalized output, not fields of F32Stats.
-    assert_eq!(
-        decoded.iter().filter(|v| !v.is_nan()).count(),
-        valid,
-        "{context}"
-    );
-    expected.any_valid = valid != 0;
     assert_eq!(stats, expected, "{context}");
     assert_eq!(stats.min.to_bits(), expected.min.to_bits(), "{context} min");
     assert_eq!(stats.max.to_bits(), expected.max.to_bits(), "{context} max");

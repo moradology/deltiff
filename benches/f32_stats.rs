@@ -5,34 +5,28 @@
 //! asserts zero allocations per timed call. Throughput uses input bytes and
 //! the median of 151 calls after one warmup.
 //!
-//! Two-pass P1 and P3 materialize f32 samples before a scalar scan. P2
-//! reconstructs bytes in place before the SIMD-capable P1 copy and scan.
-//! These compare complete implementations, so scan speed also affects ratios.
-//! On ARM, P3 with_stats reduces each row after decoding. On AVX2 it fuses
-//! reconstruction and reduction in registers.
+//! P1 has no predictor to decode. Its scalar reference copies samples to
+//! f32 before a scalar scan. P2 and P3 two-pass baselines decode in place
+//! and then use the same SIMD-capable copy_f32_le_with_stats scan.
 //!
-//! Apple M5 (10 cores), macOS, rustc 1.95.0, default bench profile.
-//! Native arm64 with no RUSTFLAGS. The second run uses Rosetta and compile-time
-//! AVX2 dispatch, so its rates describe translation on this Mac only.
+//! On NEON, single-band P3 with_stats decodes each row and then calls
+//! scalar record_checked per sample. It was slower here than decoding the
+//! tile and scanning with SIMD. AVX2 fuses reconstruction and reduction in
+//! registers. Measure AVX2 natively on x86_64.
 //!
-//! ```sh
-//! cargo bench --bench f32_stats
-//! RUSTFLAGS="-C target-feature=+avx2" cargo bench --target x86_64-apple-darwin --no-default-features --bench f32_stats
-//! ```
+//! Apple M5, macOS, native arm64 NEON, rustc 1.95.0, default bench profile
+//! without RUSTFLAGS. Rates in GiB/s, with_stats first in each pair.
 //!
-//! GiB/s (with_stats / two_pass)
-//!
-//! | Target | Tile | P1 | P2 | P3 |
-//! |--------|------|----|----|----|
-//! | NEON | 512x512 | 15.68 / 2.90 | 9.75 / 10.23 | 1.19 / 2.43 |
-//! | NEON | 513x512 | 14.22 / 2.71 | 9.29 / 9.70 | 1.19 / 2.51 |
-//! | AVX2 (Rosetta) | 512x512 | 2.98 / 2.35 | 1.10 / 0.91 | 1.17 / 0.99 |
-//! | AVX2 (Rosetta) | 513x512 | 2.97 / 2.35 | 1.12 / 0.93 | 1.16 / 1.01 |
+//! | Tile | P1 vs scalar reference | P2 vs two-pass | P3 vs two-pass |
+//! |------|------------------------|----------------|----------------|
+//! | 512x512 | 7.09 / 1.60 | 4.68 / 5.13 | 0.73 / 4.30 |
+//! | 513x512 | 8.62 / 1.54 | 6.15 / 6.30 | 0.82 / 4.79 |
 mod common;
 
 use common::{gib_per_sec, measure_with_setup};
 use deltiff::{
-    ByteOrder::Little, F32Stats, Layout, SampleWidth::Four, predictor2, predictor3, stats,
+    ByteOrder::Little, F32Stats, FloatWidth::F32, Layout, SampleWidth::Four, predictor2,
+    predictor3, stats,
 };
 use std::hint::black_box;
 
@@ -74,18 +68,14 @@ fn main() {
         let reference = reduce(&mut expected);
         let mut raw = vec![0; samples.len() * 4];
         let mut dst = vec![0.; samples.len()];
+        let mut scratch = vec![0; predictor3::scratch_len(layout, F32)];
         for predictor in 1..=3 {
             let mut input: Vec<_> = samples.iter().flat_map(|v| v.to_le_bytes()).collect();
             match predictor {
                 1 => (),
                 2 => predictor2::encode_in_place(&mut input, layout, Four, Little).unwrap(),
-                _ => predictor3::encode_from_planar(
-                    &samples,
-                    layout,
-                    &mut input,
-                    &mut vec![0; width * 4],
-                )
-                .unwrap(),
+                _ => predictor3::encode_from_planar(&samples, layout, &mut input, &mut scratch)
+                    .unwrap(),
             }
             for fused in [true, false] {
                 let mut result = F32Stats::EMPTY;
@@ -121,14 +111,20 @@ fn main() {
                                 }
                                 reduce(black_box(out))
                             }
-                            (2, false) => {
-                                predictor2::decode_in_place(raw, layout, Four, Little).unwrap();
-                                // The decoded little-endian tile can use the SIMD P1 scanner.
-                                stats::copy_f32_le_with_stats(black_box(raw), out, nd).unwrap()
-                            }
                             (_, false) => {
-                                predictor3::decode_to_planar_in_place(raw, layout, out).unwrap();
-                                reduce(black_box(out))
+                                if predictor == 2 {
+                                    predictor2::decode_in_place(raw, layout, Four, Little).unwrap();
+                                } else {
+                                    predictor3::decode_chunky_in_place(
+                                        raw,
+                                        layout,
+                                        F32,
+                                        Little,
+                                        &mut scratch,
+                                    )
+                                    .unwrap();
+                                }
+                                stats::copy_f32_le_with_stats(black_box(raw), out, nd).unwrap()
                             }
                         };
                         black_box(out);
@@ -141,7 +137,11 @@ fn main() {
                         .zip(&expected)
                         .all(|(a, b)| a.to_bits() == b.to_bits())
                 );
-                let mode = if fused { "with_stats" } else { "two_pass" };
+                let mode = match (predictor, fused) {
+                    (_, true) => "with_stats",
+                    (1, false) => "scalar reference",
+                    (_, false) => "two_pass",
+                };
                 println!(
                     "{width}x512 P{predictor} {mode}: median={} ns {:.2} GiB/s",
                     dt.as_nanos(),

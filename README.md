@@ -55,11 +55,13 @@ For immutable Predictor 3 input, use `predictor3::decode_chunky_into(src, dst, l
 **Fused statistics:** the `stats` functions decode `f32` samples and, in the same pass, replace `NaN` and the optional `nodata` value with `f32::NAN` and accumulate an `F32Stats { any_valid, any_nodata, min, max }` over the remaining samples. Infinities count as valid unless they match `nodata`. Start with `F32Stats::EMPTY` and use `stats = stats.merge(tile_stats)` to combine tiles for one band. The scanners use AVX2 on x86_64 and NEON on little-endian aarch64, with scalar fallbacks elsewhere. The AVX2 path fuses 1- and 3-band Predictor 3. `decode_f32_predictor3_to_planar_with_stats` uses `raw` as working storage, so `raw` is overwritten.
 
 The scalar oracle in `tests/f32_stats.rs` requires exact sample bits after normalization
-(including `f32::NAN` for invalid samples), exact valid counts from the output, both
-validity flags and bit-exact extrema, including signed zeros. No ULP tolerance applies.
+(including `f32::NAN` for invalid samples), both validity flags
+and bit-exact extrema, including signed zeros. No ULP tolerance applies.
 `F32Stats` has no count, sum or sum-of-squares fields.
-Run `cargo bench --bench f32_stats` for the allocation-checked comparison with
-separate passes. [Benchmark notes](benches/f32_stats.rs) include measured rates and flags.
+Run `cargo bench --bench f32_stats` to compare P1 against a scalar reference
+and P2/P3 against in-place decode followed by a SIMD-capable copy and scan.
+The [allocation-checked benchmark](benches/f32_stats.rs) reports native Apple M5
+NEON results. Measure AVX2 natively on x86_64.
 
 ## SIMD status
 
