@@ -551,7 +551,7 @@ mod simd_f32 {
     ///
     /// The CPU must support AVX2, and `src.len() >= dst.len() * 4`.
     #[target_feature(enable = "avx2")]
-    pub(super) unsafe fn copy_f32_le_with_stats(
+    pub(super) unsafe fn copy_le(
         src: &[u8],
         dst: &mut [f32],
         finite_nodata: Option<f32>,
@@ -665,7 +665,7 @@ mod simd_f32 {
     /// NEON must be available (guaranteed by this module's cfg) and `src.len() >= dst.len() * 4`.
     #[target_feature(enable = "neon")]
     #[inline]
-    pub(super) unsafe fn copy_f32_le_with_stats(
+    pub(super) unsafe fn copy_le(
         src: &[u8],
         dst: &mut [f32],
         finite_nodata: Option<f32>,
@@ -840,11 +840,7 @@ mod wasm_f32 {
 
 /// Copy little-endian `f32` samples from `src` to `dst`, normalizing `nodata`/`NaN` to `f32::NAN`
 /// and accumulating [`F32Stats`] in a single SIMD pass.
-pub fn copy_f32_le_with_stats(
-    src: &[u8],
-    dst: &mut [f32],
-    nodata: Option<f32>,
-) -> Result<F32Stats> {
+pub fn copy_le(src: &[u8], dst: &mut [f32], nodata: Option<f32>) -> Result<F32Stats> {
     let needed = dst.len().checked_mul(4).ok_or(Error::LayoutOverflow)?;
     validate_src_len(src.len(), needed)?;
     let finite_nodata = nodata.filter(|v| !v.is_nan());
@@ -855,7 +851,7 @@ pub fn copy_f32_le_with_stats(
     #[cfg(all(target_arch = "x86_64", not(deltiff_force_scalar)))]
     if has_avx2() {
         // SAFETY: `has_avx2()` verified AVX2 and `src.len() >= dst.len() * 4`.
-        return Ok(unsafe { simd_f32::copy_f32_le_with_stats(src, dst, finite_nodata) });
+        return Ok(unsafe { simd_f32::copy_le(src, dst, finite_nodata) });
     }
     #[cfg(all(
         target_arch = "aarch64",
@@ -865,7 +861,7 @@ pub fn copy_f32_le_with_stats(
     ))]
     {
         // SAFETY: `target_feature = "neon"` is enabled and `src.len() >= dst.len() * 4`.
-        return Ok(unsafe { simd_f32::copy_f32_le_with_stats(src, dst, finite_nodata) });
+        return Ok(unsafe { simd_f32::copy_le(src, dst, finite_nodata) });
     }
 
     #[cfg(all(
@@ -893,12 +889,12 @@ pub fn copy_f32_le_with_stats(
 }
 
 /// Out-of-place, register-fused single-band `f32` Predictor 2 decode + nodata/min/max stats.
-pub fn decode_f32_predictor2_with_stats(
+pub fn decode_predictor2(
     src: &[u8],
     layout: Layout,
+    dst: &mut [f32],
     order: ByteOrder,
     nodata: Option<f32>,
-    dst: &mut [f32],
 ) -> Result<F32Stats> {
     if layout.samples_per_pixel() != 1 {
         return Err(Error::UnsupportedSamplesPerPixel {
@@ -984,13 +980,15 @@ pub fn decode_f32_predictor2_with_stats(
     }
 }
 
-/// Row-wise `f32` Predictor 3 decode directly into planar per-band slices + [`F32Stats`].
-pub fn decode_f32_predictor3_to_planar_with_stats(
+/// Decode Predictor 3 into one planar `f32` slice and one [`F32Stats`] per band.
+///
+/// Uses `raw` as working storage. All lengths are checked before any buffer is modified.
+pub fn decode_predictor3_in_place(
     raw: &mut [u8],
     layout: Layout,
-    nodata: Option<f32>,
     dst_bands: &mut [&mut [f32]],
     stats: &mut [F32Stats],
+    nodata: Option<f32>,
 ) -> Result<()> {
     let bands = layout.samples_per_pixel();
     let pixels = layout
@@ -1059,7 +1057,7 @@ pub fn decode_f32_predictor3_to_planar_with_stats(
 
     if bands == 1 {
         // Reuse the row codec's SIMD unshuffle. Reduce while the row is hot.
-        let codec = crate::predictor3::RowCodec::new(layout);
+        let codec = crate::Predictor3::new(layout);
         let mut acc = F32Stats::EMPTY;
         for (row, dst) in raw[..needed_raw]
             .chunks_exact_mut(row_bytes)
@@ -1136,7 +1134,7 @@ mod neon_gate_tests {
             src[i * 4..(i + 1) * 4].copy_from_slice(&v.to_le_bytes());
         }
         let mut dst = [0.0f32; 6];
-        let st = copy_f32_le_with_stats(&src, &mut dst, Some(-9999.0)).unwrap();
+        let st = copy_le(&src, &mut dst, Some(-9999.0)).unwrap();
         assert!(st.any_valid && st.any_nodata);
         assert_eq!(st.min, -2.5);
         assert_eq!(st.max, 7.5);
@@ -1154,9 +1152,7 @@ mod neon_gate_tests {
         }
         let mut p2_dst = [0.0f32; 5];
         let layout = Layout::new(5, 1, 1).unwrap();
-        let st2 =
-            decode_f32_predictor2_with_stats(&p2_src, layout, ByteOrder::Little, None, &mut p2_dst)
-                .unwrap();
+        let st2 = decode_predictor2(&p2_src, layout, &mut p2_dst, ByteOrder::Little, None).unwrap();
         assert_eq!(p2_dst, raw);
         assert!(st2.any_valid && !st2.any_nodata);
         assert_eq!(st2.min, 1.0);
@@ -1172,7 +1168,7 @@ mod neon_gate_tests {
             src[i * 4..(i + 1) * 4].copy_from_slice(&v.to_le_bytes());
         }
         let mut dst = [0.0f32; 6];
-        let st = copy_f32_le_with_stats(&src, &mut dst, Some(-9999.0)).unwrap();
+        let st = copy_le(&src, &mut dst, Some(-9999.0)).unwrap();
         assert!(st.any_valid && st.any_nodata);
         assert_eq!(st.min, -2.5);
         assert_eq!(st.max, 7.5);
@@ -1221,10 +1217,7 @@ mod multiband_p3_unit_tests {
             let mut out = vec![vec![0.0f32; width * height]; bands];
             let mut refs: Vec<&mut [f32]> = out.iter_mut().map(|v| v.as_mut_slice()).collect();
             let mut stats = vec![F32Stats::EMPTY; bands];
-            decode_f32_predictor3_to_planar_with_stats(
-                &mut src, layout, None, &mut refs, &mut stats,
-            )
-            .unwrap();
+            decode_predictor3_in_place(&mut src, layout, &mut refs, &mut stats, None).unwrap();
             for b in 0..bands {
                 assert_eq!(out[b], expected[b], "bands={bands} b={b}");
                 assert!(stats[b].any_valid && !stats[b].any_nodata);
@@ -1240,7 +1233,7 @@ mod merge_tests {
     fn tile(value: f32, nodata: Option<f32>) -> F32Stats {
         // Include a vector block and a scalar tail.
         let bytes = value.to_le_bytes().repeat(17);
-        copy_f32_le_with_stats(&bytes, &mut [0.0; 17], nodata).unwrap()
+        copy_le(&bytes, &mut [0.0; 17], nodata).unwrap()
     }
 
     #[test]

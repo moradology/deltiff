@@ -52,5 +52,5 @@ pub(super) fn assert_same_codec<T: Eq + std::hash::Hash + std::fmt::Debug>(auto:
 fn default_tile_is_empty_and_single_band() {
     let dims = crate::TileDims::default();
     assert_eq!((dims.width, dims.height, dims.samples_per_pixel), (0, 0, 1));
-    assert_eq!(dims.into_layout(), crate::Layout::new(0, 0, 1));
+    assert_eq!(crate::Layout::from_dims(dims), crate::Layout::new(0, 0, 1));
 }

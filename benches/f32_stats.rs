@@ -7,7 +7,7 @@
 //!
 //! P1 has no predictor to decode. Its scalar reference copies samples to
 //! f32 before a scalar scan. P2 and P3 two-pass baselines decode in place
-//! and then use the same SIMD-capable copy_f32_le_with_stats scan.
+//! and then use the same SIMD-capable copy_le scan.
 //!
 //! On NEON, single-band P3 with_stats decodes each row and then calls
 //! scalar record_checked per sample. It was slower here than decoding the
@@ -25,8 +25,8 @@ mod common;
 
 use common::{gib_per_sec, measure_with_setup};
 use deltiff::{
-    ByteOrder::Little, F32Stats, FloatWidth::F32, Layout, SampleWidth::Four, predictor2,
-    predictor3, stats,
+    ByteOrder::Little, F32Stats, FloatWidth::F32, Layout, Predictor2, Predictor3,
+    SampleWidth::Four, stats,
 };
 use std::hint::black_box;
 
@@ -55,6 +55,8 @@ fn main() {
     let rounds = if cfg!(debug_assertions) { 3 } else { 151 };
     for width in [512, 513] {
         let layout = Layout::new(width, 512, 1).unwrap();
+        let p3 = Predictor3::new(layout);
+        let p2 = Predictor2::new(layout, Four, Little);
         let samples: Vec<_> = (0..layout.sample_count())
             .map(|i| {
                 if i % 29 == 0 {
@@ -68,13 +70,14 @@ fn main() {
         let reference = reduce(&mut expected);
         let mut raw = vec![0; samples.len() * 4];
         let mut dst = vec![0.; samples.len()];
-        let mut scratch = vec![0; predictor3::scratch_len(layout, F32)];
+        let mut scratch = vec![0; p3.scratch_len(F32)];
         for predictor in 1..=3 {
             let mut input: Vec<_> = samples.iter().flat_map(|v| v.to_le_bytes()).collect();
             match predictor {
                 1 => (),
-                2 => predictor2::encode_in_place(&mut input, layout, Four, Little).unwrap(),
-                _ => predictor3::encode_from_planar(&samples, layout, &mut input, &mut scratch)
+                2 => p2.encode_in_place(&mut input).unwrap(),
+                _ => p3
+                    .encode_from_planar(&samples, &mut input, &mut scratch)
                     .unwrap(),
             }
             for fused in [true, false] {
@@ -88,19 +91,18 @@ fn main() {
                         let out = black_box(dst.as_mut_slice());
                         let nd = Some(NODATA);
                         result = match (predictor, fused) {
-                            (1, true) => stats::copy_f32_le_with_stats(raw, out, nd).unwrap(),
-                            (2, true) => stats::decode_f32_predictor2_with_stats(
-                                raw, layout, Little, nd, out,
-                            )
-                            .unwrap(),
+                            (1, true) => stats::copy_le(raw, out, nd).unwrap(),
+                            (2, true) => {
+                                stats::decode_predictor2(raw, layout, out, Little, nd).unwrap()
+                            }
                             (_, true) => {
                                 let mut band = [F32Stats::EMPTY];
-                                stats::decode_f32_predictor3_to_planar_with_stats(
+                                stats::decode_predictor3_in_place(
                                     raw,
                                     layout,
-                                    nd,
                                     &mut [out],
                                     &mut band,
+                                    nd,
                                 )
                                 .unwrap();
                                 band[0]
@@ -113,18 +115,12 @@ fn main() {
                             }
                             (_, false) => {
                                 if predictor == 2 {
-                                    predictor2::decode_in_place(raw, layout, Four, Little).unwrap();
+                                    p2.decode_in_place(raw).unwrap();
                                 } else {
-                                    predictor3::decode_chunky_in_place(
-                                        raw,
-                                        layout,
-                                        F32,
-                                        Little,
-                                        &mut scratch,
-                                    )
-                                    .unwrap();
+                                    p3.decode_chunky_in_place(raw, F32, Little, &mut scratch)
+                                        .unwrap();
                                 }
-                                stats::copy_f32_le_with_stats(black_box(raw), out, nd).unwrap()
+                                stats::copy_le(black_box(raw), out, nd).unwrap()
                             }
                         };
                         black_box(out);

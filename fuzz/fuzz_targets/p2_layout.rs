@@ -8,8 +8,8 @@
 #![no_main]
 
 use arbitrary::Arbitrary;
+use deltiff::{BufferRole, ByteOrder, Error, Layout, Predictor2, SampleWidth};
 use libfuzzer_sys::fuzz_target;
-use deltiff::{BufferRole, ByteOrder, Error, Layout, SampleWidth, predictor2};
 
 const PAD: u8 = 0xA5;
 
@@ -126,8 +126,14 @@ fuzz_target!(|inp: Input| {
             needed: l.byte_len(sw),
             got: buf.len(),
         });
-        assert_eq!(predictor2::decode_in_place(&mut buf, l, sw, bo), too_small);
-        assert_eq!(predictor2::encode_in_place(&mut buf, l, sw, bo), too_small);
+        assert_eq!(
+            Predictor2::new(l, sw, bo).decode_in_place(&mut buf),
+            too_small
+        );
+        assert_eq!(
+            Predictor2::new(l, sw, bo).encode_in_place(&mut buf),
+            too_small
+        );
         assert_eq!(buf, keep);
         return;
     }
@@ -159,15 +165,25 @@ fuzz_target!(|inp: Input| {
 
     if len < need {
         let keep = backing.clone();
-        assert!(predictor2::encode_in_place(&mut backing[off..off + len], l, sw, bo).is_err());
-        assert!(predictor2::decode_in_place(&mut backing[off..off + len], l, sw, bo).is_err());
+        assert!(
+            Predictor2::new(l, sw, bo)
+                .encode_in_place(&mut backing[off..off + len])
+                .is_err()
+        );
+        assert!(
+            Predictor2::new(l, sw, bo)
+                .decode_in_place(&mut backing[off..off + len])
+                .is_err()
+        );
         assert_eq!(backing, keep);
         return;
     }
 
     // Encode, independently of decode.
     let want_enc = reference(&data[..need], l, sw, bo, true);
-    predictor2::encode_in_place(&mut backing[off..off + len], l, sw, bo).unwrap();
+    Predictor2::new(l, sw, bo)
+        .encode_in_place(&mut backing[off..off + len])
+        .unwrap();
     assert_eq!(&backing[off..off + need], &want_enc[..], "encode");
     assert_eq!(
         &backing[off + need..off + len],
@@ -179,7 +195,9 @@ fuzz_target!(|inp: Input| {
     let mut dec = backing.clone();
     dec[off..off + len].copy_from_slice(&data);
     let want_dec = reference(&data[..need], l, sw, bo, false);
-    predictor2::decode_in_place(&mut dec[off..off + len], l, sw, bo).unwrap();
+    Predictor2::new(l, sw, bo)
+        .decode_in_place(&mut dec[off..off + len])
+        .unwrap();
     assert_eq!(&dec[off..off + need], &want_dec[..], "decode");
     assert_eq!(
         &dec[off + need..off + len],
@@ -191,7 +209,9 @@ fuzz_target!(|inp: Input| {
     }
 
     // Round trip.
-    predictor2::decode_in_place(&mut backing[off..off + len], l, sw, bo).unwrap();
+    Predictor2::new(l, sw, bo)
+        .decode_in_place(&mut backing[off..off + len])
+        .unwrap();
     assert_eq!(&backing[off..off + len], &data[..], "round trip");
 
     for b in backing[..off].iter().chain(&backing[off + len..]) {

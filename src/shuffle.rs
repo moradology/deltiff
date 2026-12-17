@@ -5,7 +5,7 @@
 //!
 //! Two API styles are provided:
 //!
-//! * **Flat buffers**: [`shuffle_bytes`] and [`unshuffle_bytes`] take contiguous `&[u8]` /
+//! * **Flat buffers**: [`shuffle_bytes`] and [`unshuffle_into`] take contiguous `&[u8]` /
 //!   `&mut [u8]` buffers and a runtime `elem_size`, storing the `elem_size` byte planes
 //!   back-to-back in memory (the standard Blosc / Zarr layout).
 //! * **Split planes**: [`shuffle_planes`] and [`unshuffle_planes`] take `[&mut [u8]; N]` /
@@ -31,7 +31,7 @@
 //! assert_eq!(shuffled, [1, 3, 5, 2, 4, 6]);
 //!
 //! let mut back = [0u8; 6];
-//! shuffle::unshuffle_bytes(&shuffled, &mut back, 2)?;
+//! shuffle::unshuffle_into(&shuffled, &mut back, 2)?;
 //! assert_eq!(back, src);
 //!
 //! // Split-plane shuffle / unshuffle:
@@ -289,7 +289,7 @@ fn pack_8_tile<const T: usize>(planes: [&[u8; T]; 8], out: &mut [u64; T]) {
 }
 
 // ---------------------------------------------------------------------------
-// Dispatched 2/4/8-plane unshuffle kernels (also used by predictor3 chunky)
+// Dispatched 2/4/8-plane unshuffle kernels (also used by Predictor3 chunky)
 // ---------------------------------------------------------------------------
 
 /// Interleave two byte planes (`p0`, `p1`) of length `count` into `dst[..count * 2]`.
@@ -704,7 +704,7 @@ fn check_flat_lengths(src_len: usize, dst_len: usize, elem_size: usize) -> Resul
 /// assert_eq!(shuffled, [0x11, 0xAA, 0x22, 0xBB, 0x33, 0xCC, 0x44, 0xDD]);
 ///
 /// let mut back = [0u8; 8];
-/// codec.unshuffle_bytes(&shuffled, &mut back, 4)?;
+/// codec.unshuffle_into(&shuffled, &mut back, 4)?;
 /// assert_eq!(back, src);
 /// # Ok::<(), deltiff::Error>(())
 /// ```
@@ -895,7 +895,7 @@ impl Codec {
     /// `src.len() != dst.len()` or `src.len()` is not a multiple of `elem_size`. Nothing is
     /// written on error.
     #[inline]
-    pub fn unshuffle_bytes(&self, src: &[u8], dst: &mut [u8], elem_size: usize) -> Result<()> {
+    pub fn unshuffle_into(&self, src: &[u8], dst: &mut [u8], elem_size: usize) -> Result<()> {
         let count = check_flat_lengths(src.len(), dst.len(), elem_size)?;
         if count == 0 {
             return Ok(());
@@ -973,7 +973,7 @@ pub fn shuffle_planes<const N: usize>(src: &[u8], planes: [&mut [u8]; N]) -> Res
 /// `planes[k][i]`. The inverse of [`shuffle_planes`].
 ///
 /// For calling in a tight per-row or per-block loop, prefer [`Codec`] to hoist SIMD feature
-/// detection. For contiguous flat buffers, prefer [`unshuffle_bytes`].
+/// detection. For contiguous flat buffers, prefer [`unshuffle_into`].
 ///
 /// # Errors
 /// [`Error::LengthMismatch`] unless every plane has the same length and `dst.len()` is exactly
@@ -1024,7 +1024,7 @@ pub fn shuffle_bytes(src: &[u8], dst: &mut [u8], elem_size: usize) -> Result<()>
 ///
 /// With `count = src.len() / elem_size`, byte `k` of element `i` is read from
 /// `src[k * count + i]` and written to `dst[i * elem_size + k]`. For calling in a tight loop,
-/// prefer [`Codec::unshuffle_bytes`].
+/// prefer [`Codec::unshuffle_into`].
 ///
 /// # Errors
 /// [`Error::ZeroElementSize`] if `elem_size == 0`; [`Error::LengthMismatch`] if
@@ -1037,13 +1037,13 @@ pub fn shuffle_bytes(src: &[u8], dst: &mut [u8], elem_size: usize) -> Result<()>
 ///
 /// let shuffled = [0x11u8, 0xAA, 0x22, 0xBB, 0x33, 0xCC, 0x44, 0xDD];
 /// let mut dst = [0u8; 8];
-/// shuffle::unshuffle_bytes(&shuffled, &mut dst, 4)?;
+/// shuffle::unshuffle_into(&shuffled, &mut dst, 4)?;
 /// assert_eq!(dst, [0x11, 0x22, 0x33, 0x44, 0xAA, 0xBB, 0xCC, 0xDD]);
 /// # Ok::<(), deltiff::Error>(())
 /// ```
 #[inline]
-pub fn unshuffle_bytes(src: &[u8], dst: &mut [u8], elem_size: usize) -> Result<()> {
-    Codec::new().unshuffle_bytes(src, dst, elem_size)
+pub fn unshuffle_into(src: &[u8], dst: &mut [u8], elem_size: usize) -> Result<()> {
+    Codec::new().unshuffle_into(src, dst, elem_size)
 }
 
 #[test]

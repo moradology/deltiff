@@ -7,10 +7,7 @@
 //!   its own scalar encoder, so the expectation is the original samples (normalized) and an
 //!   independently reduced `F32Stats`, cross-checked against its own scalar decoder.
 
-use deltiff::stats::{
-    F32Stats, copy_f32_le_with_stats, decode_f32_predictor2_with_stats,
-    decode_f32_predictor3_to_planar_with_stats,
-};
+use deltiff::stats::{F32Stats, copy_le, decode_predictor2, decode_predictor3_in_place};
 use deltiff::{BufferRole, ByteOrder, Error, Layout};
 
 // ---------------------------------------------------------------------------
@@ -193,14 +190,8 @@ fn predictor3_planar_stats_match_independent_encoder_decoder_and_reducer() {
                 stale.min = -1.0e30;
                 stale.max = 1.0e30;
                 let mut stats = vec![stale; bands + 1];
-                decode_f32_predictor3_to_planar_with_stats(
-                    &mut raw,
-                    layout,
-                    nodata,
-                    &mut slices,
-                    &mut stats,
-                )
-                .unwrap_or_else(|e| panic!("decode failed {ctx}: {e:?}"));
+                decode_predictor3_in_place(&mut raw, layout, &mut slices, &mut stats, nodata)
+                    .unwrap_or_else(|e| panic!("decode failed {ctx}: {e:?}"));
 
                 assert_eq!(stats[bands], stale, "extra stats slot touched {ctx}");
                 for b in 0..bands {
@@ -266,13 +257,7 @@ fn assert_p3_rejects_untouched(
         let mut slices: Vec<&mut [f32]> = storage.iter_mut().map(Vec::as_mut_slice).collect();
         let mut stats: Vec<F32Stats> = (0..stats_len).map(sentinel_stats).collect();
 
-        let got = decode_f32_predictor3_to_planar_with_stats(
-            &mut raw,
-            layout,
-            nodata,
-            &mut slices,
-            &mut stats,
-        );
+        let got = decode_predictor3_in_place(&mut raw, layout, &mut slices, &mut stats, nodata);
         assert_eq!(got, Err(expected), "{ctx}");
 
         assert!(raw.iter().all(|&b| b == RAW_SENTINEL), "raw touched {ctx}");
@@ -410,16 +395,13 @@ fn copy_and_predictor2_stats_errors_leave_dst_untouched() {
                 got: src_len,
             };
             let mut dst = vec![f32::from_bits(DST_SENTINEL); n];
-            assert_eq!(
-                copy_f32_le_with_stats(&src, &mut dst, Some(NODATA)),
-                Err(short_src)
-            );
+            assert_eq!(copy_le(&src, &mut dst, Some(NODATA)), Err(short_src));
             assert!(untouched(&dst), "copy n={n} src_len={src_len}");
 
             for order in [ByteOrder::Little, ByteOrder::Big] {
                 let layout = Layout::new(n, 1, 1).unwrap();
                 assert_eq!(
-                    decode_f32_predictor2_with_stats(&src, layout, order, None, &mut dst),
+                    decode_predictor2(&src, layout, &mut dst, order, None),
                     Err(short_src)
                 );
                 assert!(untouched(&dst), "p2 n={n} src_len={src_len} {order:?}");
@@ -432,7 +414,7 @@ fn copy_and_predictor2_stats_errors_leave_dst_untouched() {
             let src = vec![RAW_SENTINEL; n * 2 * 4];
             let mut dst = vec![f32::from_bits(DST_SENTINEL); n * 2 - 1];
             assert_eq!(
-                decode_f32_predictor2_with_stats(&src, layout, order, Some(NODATA), &mut dst),
+                decode_predictor2(&src, layout, &mut dst, order, Some(NODATA)),
                 Err(Error::BufferTooSmall {
                     buffer: BufferRole::Output,
                     needed: n * 2,
@@ -446,7 +428,7 @@ fn copy_and_predictor2_stats_errors_leave_dst_untouched() {
             let src = vec![RAW_SENTINEL; n * 2 * 2 * 4];
             let mut dst = vec![f32::from_bits(DST_SENTINEL); n * 2 * 2];
             assert!(
-                decode_f32_predictor2_with_stats(&src, layout, order, None, &mut dst).is_err(),
+                decode_predictor2(&src, layout, &mut dst, order, None).is_err(),
                 "p2 must reject samples_per_pixel != 1"
             );
             assert!(untouched(&dst), "p2 spp=2 n={n} {order:?}");

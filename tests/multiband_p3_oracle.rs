@@ -1,13 +1,13 @@
 //! Always-run differential oracle for multiband `f32` Predictor 3 planar decode + stats
-//! (`deltiff::stats::decode_f32_predictor3_to_planar_with_stats`, locking down #37).
+//! (`deltiff::stats::decode_predictor3_in_place`, locking down #37).
 //!
 //! Compares the library decoder across 1..=5 bands, odd/unaligned/wide tile dimensions,
 //! and seeded IEEE-754 edge values (normals, subnormals, signed zeros, infinities, NaNs,
 //! and nodata sentinels) against an independent pure-scalar TIFF Predictor 3 + `F32Stats`
 //! reference model.
 
-use deltiff::stats::{F32Stats, decode_f32_predictor3_to_planar_with_stats};
-use deltiff::{FloatWidth, Layout, predictor3};
+use deltiff::stats::{F32Stats, decode_predictor3_in_place};
+use deltiff::{FloatWidth, Layout, Predictor3};
 
 const SEED: u64 = 2026_1213_0037;
 
@@ -123,8 +123,9 @@ fn multiband_predictor3_planar_stats_differential_oracle() {
                 }
 
                 let mut encoded = vec![0u8; layout.float_byte_len(FloatWidth::F32)];
-                let mut scratch = vec![0u8; predictor3::scratch_len(layout, FloatWidth::F32)];
-                predictor3::encode_from_planar(&planar_src, layout, &mut encoded, &mut scratch)
+                let mut scratch = vec![0u8; Predictor3::new(layout).scratch_len(FloatWidth::F32)];
+                Predictor3::new(layout)
+                    .encode_from_planar(&planar_src, &mut encoded, &mut scratch)
                     .expect("encode_from_planar");
 
                 let (ref_bands, ref_stats) =
@@ -137,14 +138,14 @@ fn multiband_predictor3_planar_stats_differential_oracle() {
                     got_storage.iter_mut().map(|v| v.as_mut_slice()).collect();
                 let mut got_stats = vec![F32Stats::EMPTY; bands];
 
-                decode_f32_predictor3_to_planar_with_stats(
+                decode_predictor3_in_place(
                     &mut raw_in_place,
                     layout,
-                    nodata,
                     &mut got_slices,
                     &mut got_stats,
+                    nodata,
                 )
-                .expect("decode_f32_predictor3_to_planar_with_stats");
+                .expect("decode_predictor3_in_place");
 
                 for b in 0..bands {
                     assert_eq!(

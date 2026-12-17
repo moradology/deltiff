@@ -8,7 +8,7 @@
 #![cfg(target_endian = "little")] // samples are compared as host-order bytes
 
 use deltiff::predictor3::FloatSample;
-use deltiff::{ByteOrder, FloatWidth, Layout, SampleWidth, predictor2, predictor3};
+use deltiff::{ByteOrder, FloatWidth, Layout, Predictor2, Predictor3, SampleWidth};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -134,12 +134,16 @@ elem!(f64, 0.0);
 /// points, including big-endian chunky decode).
 fn p3_decode<T: Elem>(strip: &[u8], l: Layout, w: FloatWidth) -> Vec<u8> {
     let n = l.sample_count();
-    let mut scratch = vec![0u8; predictor3::scratch_len(l, w)];
+    let mut scratch = vec![0u8; Predictor3::new(l).scratch_len(w)];
     let mut planar = vec![T::zero(); n];
-    predictor3::decode_to_planar(strip, l, &mut planar, &mut scratch).unwrap();
+    Predictor3::new(l)
+        .decode_to_planar(strip, &mut planar, &mut scratch)
+        .unwrap();
     let mut in_place = strip.to_vec();
     let mut planar2 = vec![T::zero(); n];
-    predictor3::decode_to_planar_in_place(&mut in_place, l, &mut planar2).unwrap();
+    Predictor3::new(l)
+        .decode_to_planar_in_place(&mut in_place, &mut planar2)
+        .unwrap();
     let (pixels, spp) = (l.width() * l.height(), l.samples_per_pixel());
     let mut out = Vec::new();
     for i in 0..pixels {
@@ -149,11 +153,14 @@ fn p3_decode<T: Elem>(strip: &[u8], l: Layout, w: FloatWidth) -> Vec<u8> {
         }
     }
     let mut chunky_le = strip.to_vec();
-    predictor3::decode_chunky_in_place(&mut chunky_le, l, w, ByteOrder::Little, &mut scratch)
+    Predictor3::new(l)
+        .decode_chunky_in_place(&mut chunky_le, w, ByteOrder::Little, &mut scratch)
         .unwrap();
     assert_eq!(chunky_le, out, "decode_chunky_in_place LE: {l:?}");
     let mut chunky_be = strip.to_vec();
-    predictor3::decode_chunky_in_place(&mut chunky_be, l, w, ByteOrder::Big, &mut scratch).unwrap();
+    Predictor3::new(l)
+        .decode_chunky_in_place(&mut chunky_be, w, ByteOrder::Big, &mut scratch)
+        .unwrap();
     assert_eq!(
         chunky_be,
         swapped(&out, w.bytes()),
@@ -165,12 +172,16 @@ fn p3_decode<T: Elem>(strip: &[u8], l: Layout, w: FloatWidth) -> Vec<u8> {
 /// Predictor-3 encode of one chunky little-endian strip, via planar and chunky (LE + BE) entry
 /// points.
 fn p3_encode<T: Elem>(native: &[u8], l: Layout, w: FloatWidth) -> Vec<u8> {
-    let mut scratch = vec![0u8; predictor3::scratch_len(l, w)];
+    let mut scratch = vec![0u8; Predictor3::new(l).scratch_len(w)];
     let mut chunky = native.to_vec();
-    predictor3::encode_chunky_in_place(&mut chunky, l, w, ByteOrder::Little, &mut scratch).unwrap();
+    Predictor3::new(l)
+        .encode_chunky_in_place(&mut chunky, w, ByteOrder::Little, &mut scratch)
+        .unwrap();
 
     let mut chunky_be = swapped(native, w.bytes());
-    predictor3::encode_chunky_in_place(&mut chunky_be, l, w, ByteOrder::Big, &mut scratch).unwrap();
+    Predictor3::new(l)
+        .encode_chunky_in_place(&mut chunky_be, w, ByteOrder::Big, &mut scratch)
+        .unwrap();
     assert_eq!(chunky, chunky_be, "encode_chunky_in_place LE vs BE: {l:?}");
 
     let (pixels, spp) = (l.width() * l.height(), l.samples_per_pixel());
@@ -182,7 +193,9 @@ fn p3_encode<T: Elem>(native: &[u8], l: Layout, w: FloatWidth) -> Vec<u8> {
         }
     }
     let mut typed = vec![0u8; native.len()];
-    predictor3::encode_from_planar(&planar, l, &mut typed, &mut scratch).unwrap();
+    Predictor3::new(l)
+        .encode_from_planar(&planar, &mut typed, &mut scratch)
+        .unwrap();
     assert_eq!(
         chunky, typed,
         "encode_chunky_in_place vs encode_from_planar: {l:?}"
@@ -253,7 +266,9 @@ fn check(exe: &Path, dir: &Path, c: &Case, seed: u64) -> Result<(), String> {
         off += nat.len();
         let got = if c.pred == 2 {
             let mut buf = strip.to_vec();
-            predictor2::decode_in_place(&mut buf, layout(*rows), sw, order).unwrap();
+            Predictor2::new(layout(*rows), sw, order)
+                .decode_in_place(&mut buf)
+                .unwrap();
             if c.big { swapped(&buf, b) } else { buf }
         } else {
             dispatch_decode(c, strip, layout(*rows))
@@ -270,7 +285,9 @@ fn check(exe: &Path, dir: &Path, c: &Case, seed: u64) -> Result<(), String> {
     for (rows, nat) in &strips {
         if c.pred == 2 {
             let mut buf = to_order(nat, c);
-            predictor2::encode_in_place(&mut buf, layout(*rows), sw, order).unwrap();
+            Predictor2::new(layout(*rows), sw, order)
+                .encode_in_place(&mut buf)
+                .unwrap();
             enc.extend(buf);
         } else {
             enc.extend(dispatch_encode(c, nat, layout(*rows)));

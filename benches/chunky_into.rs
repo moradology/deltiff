@@ -1,12 +1,13 @@
 //! Run with `cargo bench --bench chunky_into`. Single-band, little-endian tiles.
 //! Both paths reuse the same buffers. The avoided copy reads and writes one tile
 //! each time. This is logical traffic, not a measurement of DRAM transactions.
-use deltiff::{ByteOrder, FloatWidth, Layout, predictor3};
+use deltiff::{ByteOrder, FloatWidth, Layout, Predictor3};
 use std::hint::black_box;
 use std::time::Instant;
 
 fn measure(side: usize, width: FloatWidth) {
     let layout = Layout::new(side, side, 1).unwrap();
+    let p3 = Predictor3::new(layout);
     let order = ByteOrder::Little;
     let n = layout.float_byte_len(width);
     let mut state = 42_u32;
@@ -17,21 +18,15 @@ fn measure(side: usize, width: FloatWidth) {
         })
         .collect();
     let mut dst = vec![0; n];
-    let mut scratch = vec![0; predictor3::scratch_len(layout, width)];
+    let mut scratch = vec![0; p3.scratch_len(width)];
     let mut run = |fused: bool, dst: &mut [u8]| {
         if fused {
-            predictor3::decode_chunky_into(
-                black_box(&src),
-                dst,
-                layout,
-                width,
-                order,
-                &mut scratch,
-            )
-            .unwrap();
+            p3.decode(black_box(&src), dst, width, order, &mut scratch)
+                .unwrap();
         } else {
             dst.copy_from_slice(black_box(&src));
-            predictor3::decode_chunky_in_place(dst, layout, width, order, &mut scratch).unwrap();
+            p3.decode_chunky_in_place(dst, width, order, &mut scratch)
+                .unwrap();
         }
         black_box(dst);
     };

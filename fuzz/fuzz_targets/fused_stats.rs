@@ -3,7 +3,7 @@
 
 use arbitrary::Arbitrary;
 use deltiff::{
-    ByteOrder, F32Stats, FloatWidth, Layout, SampleWidth, predictor2, predictor3, stats,
+    ByteOrder, F32Stats, FloatWidth, Layout, Predictor2, Predictor3, SampleWidth, stats,
 };
 use libfuzzer_sys::fuzz_target;
 
@@ -114,7 +114,7 @@ fuzz_target!(|input: Input| {
         raw.extend(band.iter().flat_map(|v| v.to_le_bytes()));
         let src = &mut raw[off..];
         dst.fill(42.);
-        let got = stats::copy_f32_le_with_stats(src, &mut dst, nodata).unwrap();
+        let got = stats::copy_le(src, &mut dst, nodata).unwrap();
         verify(band, &dst, nodata, got);
 
         if input.big_endian {
@@ -122,11 +122,14 @@ fuzz_target!(|input: Input| {
                 word.reverse();
             }
         }
-        predictor2::encode_in_place(src, single, SampleWidth::Four, order).unwrap();
+        Predictor2::new(single, SampleWidth::Four, order)
+            .encode_in_place(src)
+            .unwrap();
         dst.fill(42.);
-        let got =
-            stats::decode_f32_predictor2_with_stats(src, single, order, nodata, &mut dst).unwrap();
-        predictor2::decode_in_place(src, single, SampleWidth::Four, order).unwrap();
+        let got = stats::decode_predictor2(src, single, &mut dst, order, nodata).unwrap();
+        Predictor2::new(single, SampleWidth::Four, order)
+            .decode_in_place(src)
+            .unwrap();
         let reference: Vec<_> = src
             .chunks_exact(4)
             .map(|word| {
@@ -142,24 +145,21 @@ fuzz_target!(|input: Input| {
     }
 
     let layout = Layout::new(w, h, bands).unwrap();
-    let mut scratch = vec![0xa5; predictor3::scratch_len(layout, FloatWidth::F32)];
+    let mut scratch = vec![0xa5; Predictor3::new(layout).scratch_len(FloatWidth::F32)];
     let mut raw = vec![0xa5; off + values.len() * 4];
     let src = &mut raw[off..];
-    predictor3::encode_from_planar(&values, layout, src, &mut scratch).unwrap();
+    Predictor3::new(layout)
+        .encode_from_planar(&values, src, &mut scratch)
+        .unwrap();
     let mut reference = vec![0f32; values.len()];
-    predictor3::decode_to_planar(src, layout, &mut reference, &mut scratch).unwrap();
+    Predictor3::new(layout)
+        .decode_to_planar(src, &mut reference, &mut scratch)
+        .unwrap();
     verify_roundtrip(&values, &reference);
     let mut decoded = vec![vec![42.; pixels]; bands];
     let mut slices: Vec<_> = decoded.iter_mut().map(Vec::as_mut_slice).collect();
     let mut results = vec![F32Stats::EMPTY; bands];
-    stats::decode_f32_predictor3_to_planar_with_stats(
-        src,
-        layout,
-        nodata,
-        &mut slices,
-        &mut results,
-    )
-    .unwrap();
+    stats::decode_predictor3_in_place(src, layout, &mut slices, &mut results, nodata).unwrap();
     for b in 0..bands {
         verify(
             &reference[b * pixels..(b + 1) * pixels],

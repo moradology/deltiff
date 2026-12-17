@@ -14,15 +14,11 @@
 //!
 //! # Whole-tile vs. row-wise streaming
 //!
-//! * Whole-tile: [`decode_to_planar`], [`decode_to_planar_in_place`], [`decode_chunky_into`], [`decode_chunky_in_place`],
-//!   [`encode_from_planar`], [`encode_chunky_in_place`].
-//! * Single-scanline: [`decode_row_to_planar`], [`decode_row_to_planar_in_place`],
-//!   [`decode_row_chunky_in_place`], [`encode_row_from_planar`], [`encode_row_chunky_in_place`],
-//!   plus [`RowCodec`] (width-polymorphic for `<T: FloatSample>`) and [`ChunkyRowCodec`] (bound
-//!   to a fixed [`FloatWidth`] and [`ByteOrder`], matching [`predictor2::RowCodec`](crate::predictor2::RowCodec))
-//!   to hoist scanline geometry and SIMD feature detection outside a streaming row loop. Decoding
-//!   one scanline at a time lets callers run nodata checks, statistics, or slab scatter while the
-//!   row is hot in L1 cache.
+//! [`Predictor3::new`] selects the SIMD backend once for the whole layout.
+//! Use [`Predictor3::decode`] for chunky bytes or [`Predictor3::decode_to_planar`] for typed
+//! samples. Their streaming counterparts [`Predictor3::decode_row`] and
+//! [`Predictor3::decode_row_to_planar`] process one scanline regardless of layout height.
+//! [`ChunkyRowCodec`] also binds a fixed [`FloatWidth`] and [`ByteOrder`] for repeated row calls.
 //!
 //! # Buffer layout
 //!
@@ -32,8 +28,8 @@
 //!   ordinary row-major order.
 //! * **Typed** single-row buffers are band-planar for one scanline (`height = 1`): band `b` of
 //!   pixel `x` lives at `dst[b * width + x]` (total `width * samples_per_pixel` elements).
-//! * [`decode_chunky_into`], [`decode_chunky_in_place`], [`decode_row_chunky_in_place`], [`encode_chunky_in_place`],
-//!   [`encode_row_chunky_in_place`], and [`ChunkyRowCodec`] instead work on raw TIFF **chunky**
+//! * [`Predictor3::decode`], [`Predictor3::decode_chunky_in_place`], [`Predictor3::decode_row_chunky_in_place`], [`Predictor3::encode_chunky_in_place`],
+//!   [`Predictor3::encode_row_chunky_in_place`], and [`ChunkyRowCodec`] instead work on raw TIFF **chunky**
 //!   bytes in the given [`ByteOrder`]: sample `b` of pixel `(x, y)` is the `B`-byte value at
 //!   `(y * width + x) * samples_per_pixel + b`.
 //!
@@ -42,11 +38,11 @@
 //!
 //! # Scratch memory
 //!
-//! [`decode_to_planar`], [`decode_row_to_planar`] (which leave their input intact),
-//! [`decode_chunky_into`], [`decode_chunky_in_place`], [`decode_row_chunky_in_place`], [`encode_from_planar`],
-//! [`encode_row_from_planar`], [`encode_chunky_in_place`], and [`encode_row_chunky_in_place`]
-//! need one scanline of caller-supplied scratch, [`scratch_len`] bytes;
-//! [`decode_to_planar_in_place`] and [`decode_row_to_planar_in_place`] consume their input
+//! [`Predictor3::decode_to_planar`], [`Predictor3::decode_row_to_planar`] (which leave their input intact),
+//! [`Predictor3::decode`], [`Predictor3::decode_chunky_in_place`], [`Predictor3::decode_row_chunky_in_place`], [`Predictor3::encode_from_planar`],
+//! [`Predictor3::encode_row_from_planar`], [`Predictor3::encode_chunky_in_place`], and [`Predictor3::encode_row_chunky_in_place`]
+//! need one scanline of caller-supplied scratch, [`Predictor3::scratch_len`] bytes;
+//! [`Predictor3::decode_to_planar_in_place`] and [`Predictor3::decode_row_to_planar_in_place`] consume their input
 //! instead. The crate never allocates: reuse one scratch buffer across tiles and scanlines.
 //! Bytes of `scratch` past the first scanline are left untouched. Every buffer, scratch included,
 //! is validated before any work is done (even for zero-area layouts), so an error leaves all
@@ -63,16 +59,17 @@
 //!
 //! # Examples
 //! ```
-//! use deltiff::{predictor3, FloatWidth, Layout};
+//! use deltiff::{Predictor3, FloatWidth, Layout};
 //!
 //! let layout = Layout::planar(4, 2)?;
 //! let pixels = [1.5f32, -2.0, 0.0, 8.25, 3.0, 3.0, -0.0, 1e-3];
-//! let mut scratch = vec![0u8; predictor3::scratch_len(layout, FloatWidth::F32)];
+//! let codec = Predictor3::new(layout);
+//! let mut scratch = vec![0u8; codec.scratch_len(FloatWidth::F32)];
 //!
 //! let mut tile = [0u8; 32];
-//! predictor3::encode_from_planar(&pixels, layout, &mut tile, &mut scratch)?;
+//! codec.encode_from_planar(&pixels, &mut tile, &mut scratch)?;
 //! let mut out = [0f32; 8];
-//! predictor3::decode_to_planar(&tile, layout, &mut out, &mut scratch)?;
+//! codec.decode_to_planar(&tile, &mut out, &mut scratch)?;
 //! assert_eq!(out, pixels);
 //! # Ok::<(), deltiff::Error>(())
 //! ```
@@ -90,7 +87,7 @@ use crate::shuffle::{
 use crate::{BufferRole, ByteOrder, FloatWidth, Layout, Result};
 
 mod sealed {
-    /// Proof of a call from inside the crate: the field is private to `predictor3`, so code
+    /// Proof of a call from inside the crate: the field is private to `Predictor3`, so code
     /// outside the crate can see but never call the [`Sealed`] methods (they are reachable
     /// through any `T: FloatSample` bound).
     #[derive(Debug, Clone, Copy)]
@@ -253,28 +250,6 @@ impl sealed::Sealed for u16 {
 
 impl FloatSample for u16 {
     const WIDTH: FloatWidth = FloatWidth::F16;
-}
-
-/// Number of scratch bytes [`decode_to_planar`], [`decode_row_to_planar`],
-/// [`decode_chunky_into`], [`decode_chunky_in_place`], [`decode_row_chunky_in_place`], [`encode_from_planar`],
-/// [`encode_row_from_planar`], [`encode_chunky_in_place`], and [`encode_row_chunky_in_place`]
-/// need: one scanline, `width * samples_per_pixel * width.bytes()`.
-///
-/// This is required even when `height == 0`, so a buffer sized by `scratch_len` is valid for
-/// every layout of the same width and band count.
-///
-/// # Examples
-/// ```
-/// use deltiff::{predictor3, FloatWidth, Layout};
-///
-/// let layout = Layout::new(256, 256, 3)?;
-/// assert_eq!(predictor3::scratch_len(layout, FloatWidth::F32), 256 * 3 * 4);
-/// # Ok::<(), deltiff::Error>(())
-/// ```
-#[inline]
-#[must_use]
-pub const fn scratch_len(layout: Layout, width: FloatWidth) -> usize {
-    layout.samples_per_row() * width.bytes()
 }
 
 /// Validate a caller-supplied scratch buffer and narrow it to exactly one scanline.
@@ -613,16 +588,16 @@ fn encode_row_from_planar_strided<const B: usize, T: FloatSample>(
 }
 
 // ---------------------------------------------------------------------------
-// Hoisted RowCodec and ChunkyRowCodec (row-wise streaming API)
+// Hoisted Predictor3 and ChunkyRowCodec (row-wise streaming API)
 // ---------------------------------------------------------------------------
 
-/// Pre-validated, SIMD-dispatched Predictor 3 scanline codec.
+/// Pre-validated, SIMD-dispatched Predictor 3 tile and scanline codec.
 ///
-/// Constructing a `RowCodec` resolves SIMD feature detection and caches scanline geometry once,
+/// Constructing a `Predictor3` resolves SIMD feature detection and caches scanline geometry once,
 /// so per-row calls in a streaming decode or encode loop avoid repeated feature detection.
-/// `RowCodec` is a lightweight `Copy` value with no heap allocations.
+/// `Predictor3` is a lightweight `Copy` value with no heap allocations.
 ///
-/// Unlike [`predictor2::RowCodec`](crate::predictor2::RowCodec), `predictor3::RowCodec` is
+/// Unlike [`Predictor2`](crate::Predictor2), `Predictor3` is
 /// intentionally width-polymorphic so its typed planar methods can be generic over
 /// `T: FloatSample` (`f32`, `f64`, or `u16` binary16) without repeating the width at
 /// construction. Use [`Self::row_bytes_for::<T>`] / [`Self::scratch_len_for::<T>`] with typed
@@ -631,14 +606,14 @@ fn encode_row_from_planar_strided<const B: usize, T: FloatSample>(
 ///
 /// # Examples
 /// ```
-/// use deltiff::{predictor3, FloatWidth, Layout};
+/// use deltiff::{Predictor3, FloatWidth, Layout};
 ///
 /// let layout = Layout::planar(4, 2)?;
-/// let codec = predictor3::RowCodec::new(layout);
+/// let codec = Predictor3::new(layout);
 /// let mut scratch = vec![0u8; codec.scratch_len_for::<f32>()];
 /// let pixels = [1.0f32, 2.0, 3.0, 4.0, -1.0, -2.0, -3.0, -4.0];
 /// let mut tile = vec![0u8; layout.float_byte_len(FloatWidth::F32)];
-/// predictor3::encode_from_planar(&pixels, layout, &mut tile, &mut scratch)?;
+/// codec.encode_from_planar(&pixels, &mut tile, &mut scratch)?;
 ///
 /// // Stream one scanline at a time in L1 cache:
 /// let mut row_out = [0f32; 4];
@@ -653,45 +628,34 @@ fn encode_row_from_planar_strided<const B: usize, T: FloatSample>(
 ///
 /// Equality and hashing ignore the detected SIMD backend.
 #[derive(Debug, Clone, Copy)]
-pub struct RowCodec {
-    width: usize,
-    spp: usize,
-    spr: usize,
+pub struct Predictor3 {
+    layout: Layout,
     simd: Option<SimdToken>,
 }
 
-impl RowCodec {
-    fn config(&self) -> (usize, usize, usize) {
-        (self.width, self.spp, self.spr)
-    }
-}
-
-impl PartialEq for RowCodec {
+impl PartialEq for Predictor3 {
     fn eq(&self, other: &Self) -> bool {
-        self.config() == other.config()
+        self.layout == other.layout
     }
 }
 
-impl Eq for RowCodec {}
+impl Eq for Predictor3 {}
 
-impl core::hash::Hash for RowCodec {
+impl core::hash::Hash for Predictor3 {
     fn hash<H: core::hash::Hasher>(&self, state: &mut H) {
-        core::hash::Hash::hash(&self.config(), state)
+        core::hash::Hash::hash(&self.layout, state)
     }
 }
 
-impl RowCodec {
-    /// Create a Predictor 3 scanline codec for `layout`.
+impl Predictor3 {
+    /// Create a Predictor 3 tile and scanline codec for `layout`.
     ///
-    /// Only `layout.width()` and `layout.samples_per_pixel()` are used; `layout.height()` is
-    /// ignored.
+    /// Tile methods use the full layout. Row methods ignore its height.
     #[inline]
     #[must_use]
     pub fn new(layout: Layout) -> Self {
         Self {
-            width: layout.width(),
-            spp: layout.samples_per_pixel(),
-            spr: layout.samples_per_row(),
+            layout,
             simd: SimdToken::detect(),
         }
     }
@@ -700,28 +664,28 @@ impl RowCodec {
     #[inline]
     #[must_use]
     pub const fn width(&self) -> usize {
-        self.width
+        self.layout.width()
     }
 
     /// Interleaved samples per pixel (bands).
     #[inline]
     #[must_use]
     pub const fn samples_per_pixel(&self) -> usize {
-        self.spp
+        self.layout.samples_per_pixel()
     }
 
     /// Total samples per scanline (`width * samples_per_pixel`).
     #[inline]
     #[must_use]
     pub const fn samples_per_row(&self) -> usize {
-        self.spr
+        self.layout.samples_per_row()
     }
 
     /// Encoded bytes per scanline for `width`-byte floating-point samples.
     #[inline]
     #[must_use]
     pub const fn row_bytes(&self, width: FloatWidth) -> usize {
-        self.spr * width.bytes()
+        self.layout.samples_per_row() * width.bytes()
     }
 
     /// Encoded bytes per scanline for typed sample `T`.
@@ -764,17 +728,17 @@ impl RowCodec {
     ) -> Result<()> {
         let row_bytes = self.row_bytes(T::WIDTH);
         check_len(BufferRole::Input, row_bytes, src.len())?;
-        check_len(BufferRole::Output, self.spr, dst.len())?;
+        check_len(BufferRole::Output, self.layout.samples_per_row(), dst.len())?;
         let scratch = take_row_scratch(scratch, row_bytes)?;
-        if self.spr > 0 {
+        if self.layout.samples_per_row() > 0 {
             scratch.copy_from_slice(&src[..row_bytes]);
             decode_row_in_place_strided(
                 scratch,
-                self.width,
-                self.spp,
-                self.spr,
-                self.width,
-                &mut dst[..self.spr],
+                self.layout.width(),
+                self.layout.samples_per_pixel(),
+                self.layout.samples_per_row(),
+                self.layout.width(),
+                &mut dst[..self.layout.samples_per_row()],
                 self.simd,
             );
         }
@@ -796,15 +760,15 @@ impl RowCodec {
     ) -> Result<()> {
         let row_bytes = self.row_bytes(T::WIDTH);
         check_len(BufferRole::Input, row_bytes, buf.len())?;
-        check_len(BufferRole::Output, self.spr, dst.len())?;
-        if self.spr > 0 {
+        check_len(BufferRole::Output, self.layout.samples_per_row(), dst.len())?;
+        if self.layout.samples_per_row() > 0 {
             decode_row_in_place_strided(
                 &mut buf[..row_bytes],
-                self.width,
-                self.spp,
-                self.spr,
-                self.width,
-                &mut dst[..self.spr],
+                self.layout.width(),
+                self.layout.samples_per_pixel(),
+                self.layout.samples_per_row(),
+                self.layout.width(),
+                &mut dst[..self.layout.samples_per_row()],
                 self.simd,
             );
         }
@@ -827,15 +791,37 @@ impl RowCodec {
         let row_bytes = self.row_bytes(width);
         check_len(BufferRole::InPlace, row_bytes, buf.len())?;
         let scratch = take_row_scratch(scratch, row_bytes)?;
-        if self.spr > 0 {
+        if self.layout.samples_per_row() > 0 {
             let row = &mut buf[..row_bytes];
             match width {
-                FloatWidth::F16 => decode_row_chunky::<2>(row, scratch, self.spp, order, self.simd),
-                FloatWidth::F32 => decode_row_chunky::<4>(row, scratch, self.spp, order, self.simd),
-                FloatWidth::F64 => decode_row_chunky::<8>(row, scratch, self.spp, order, self.simd),
-                FloatWidth::CF64 => {
-                    decode_row_chunky::<16>(row, scratch, self.spp, order, self.simd)
-                }
+                FloatWidth::F16 => decode_row_chunky::<2>(
+                    row,
+                    scratch,
+                    self.layout.samples_per_pixel(),
+                    order,
+                    self.simd,
+                ),
+                FloatWidth::F32 => decode_row_chunky::<4>(
+                    row,
+                    scratch,
+                    self.layout.samples_per_pixel(),
+                    order,
+                    self.simd,
+                ),
+                FloatWidth::F64 => decode_row_chunky::<8>(
+                    row,
+                    scratch,
+                    self.layout.samples_per_pixel(),
+                    order,
+                    self.simd,
+                ),
+                FloatWidth::CF64 => decode_row_chunky::<16>(
+                    row,
+                    scratch,
+                    self.layout.samples_per_pixel(),
+                    order,
+                    self.simd,
+                ),
             }
         }
         Ok(())
@@ -855,23 +841,47 @@ impl RowCodec {
         scratch: &mut [u8],
     ) -> Result<()> {
         let row_bytes = self.row_bytes(T::WIDTH);
-        check_len(BufferRole::Input, self.spr, src.len())?;
+        check_len(BufferRole::Input, self.layout.samples_per_row(), src.len())?;
         check_len(BufferRole::Output, row_bytes, dst.len())?;
         let scratch = take_row_scratch(scratch, row_bytes)?;
-        if self.spr > 0 {
+        if self.layout.samples_per_row() > 0 {
             let dst_row = &mut dst[..row_bytes];
             match T::WIDTH {
                 FloatWidth::F16 => encode_row_from_planar_strided::<2, T>(
-                    src, self.width, self.spp, self.width, dst_row, scratch, self.simd,
+                    src,
+                    self.layout.width(),
+                    self.layout.samples_per_pixel(),
+                    self.layout.width(),
+                    dst_row,
+                    scratch,
+                    self.simd,
                 ),
                 FloatWidth::F32 => encode_row_from_planar_strided::<4, T>(
-                    src, self.width, self.spp, self.width, dst_row, scratch, self.simd,
+                    src,
+                    self.layout.width(),
+                    self.layout.samples_per_pixel(),
+                    self.layout.width(),
+                    dst_row,
+                    scratch,
+                    self.simd,
                 ),
                 FloatWidth::F64 => encode_row_from_planar_strided::<8, T>(
-                    src, self.width, self.spp, self.width, dst_row, scratch, self.simd,
+                    src,
+                    self.layout.width(),
+                    self.layout.samples_per_pixel(),
+                    self.layout.width(),
+                    dst_row,
+                    scratch,
+                    self.simd,
                 ),
                 FloatWidth::CF64 => encode_row_from_planar_strided::<16, T>(
-                    src, self.width, self.spp, self.width, dst_row, scratch, self.simd,
+                    src,
+                    self.layout.width(),
+                    self.layout.samples_per_pixel(),
+                    self.layout.width(),
+                    dst_row,
+                    scratch,
+                    self.simd,
                 ),
             }
         }
@@ -895,15 +905,37 @@ impl RowCodec {
         let row_bytes = self.row_bytes(width);
         check_len(BufferRole::InPlace, row_bytes, buf.len())?;
         let scratch = take_row_scratch(scratch, row_bytes)?;
-        if self.spr > 0 {
+        if self.layout.samples_per_row() > 0 {
             let row = &mut buf[..row_bytes];
             match width {
-                FloatWidth::F16 => encode_row_chunky::<2>(row, scratch, self.spp, order, self.simd),
-                FloatWidth::F32 => encode_row_chunky::<4>(row, scratch, self.spp, order, self.simd),
-                FloatWidth::F64 => encode_row_chunky::<8>(row, scratch, self.spp, order, self.simd),
-                FloatWidth::CF64 => {
-                    encode_row_chunky::<16>(row, scratch, self.spp, order, self.simd)
-                }
+                FloatWidth::F16 => encode_row_chunky::<2>(
+                    row,
+                    scratch,
+                    self.layout.samples_per_pixel(),
+                    order,
+                    self.simd,
+                ),
+                FloatWidth::F32 => encode_row_chunky::<4>(
+                    row,
+                    scratch,
+                    self.layout.samples_per_pixel(),
+                    order,
+                    self.simd,
+                ),
+                FloatWidth::F64 => encode_row_chunky::<8>(
+                    row,
+                    scratch,
+                    self.layout.samples_per_pixel(),
+                    order,
+                    self.simd,
+                ),
+                FloatWidth::CF64 => encode_row_chunky::<16>(
+                    row,
+                    scratch,
+                    self.layout.samples_per_pixel(),
+                    order,
+                    self.simd,
+                ),
             }
         }
         Ok(())
@@ -913,16 +945,16 @@ impl RowCodec {
 /// Pre-validated, SIMD-dispatched Predictor 3 scanline codec bound to a fixed [`FloatWidth`] and
 /// [`ByteOrder`] for streaming raw chunky byte scanlines.
 ///
-/// Mirrors [`predictor2::RowCodec`](crate::predictor2::RowCodec): `row_bytes()` and
+/// Mirrors [`Predictor2`](crate::Predictor2): `row_bytes()` and
 /// `scratch_len()` take zero arguments, and per-row encode/decode calls take only the row buffer
 /// and scratch slice.
 ///
 /// # Examples
 /// ```
-/// use deltiff::{predictor3, ByteOrder, FloatWidth, Layout};
+/// use deltiff::{ChunkyRowCodec, ByteOrder, FloatWidth, Layout};
 ///
 /// let layout = Layout::planar(2, 2)?;
-/// let codec = predictor3::ChunkyRowCodec::new(layout, FloatWidth::F32, ByteOrder::Little);
+/// let codec = ChunkyRowCodec::new(layout, FloatWidth::F32, ByteOrder::Little);
 /// let mut scratch = vec![0u8; codec.scratch_len()];
 /// let orig: Vec<u8> = [1.0f32, 2.0, 3.0, 4.0]
 ///     .iter()
@@ -940,7 +972,7 @@ impl RowCodec {
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ChunkyRowCodec {
-    inner: RowCodec,
+    inner: Predictor3,
     row_bytes: usize,
     width: FloatWidth,
     order: ByteOrder,
@@ -949,12 +981,13 @@ pub struct ChunkyRowCodec {
 impl ChunkyRowCodec {
     /// Create a chunky Predictor 3 scanline codec for `layout`, `width`, and `order`.
     ///
-    /// Only `layout.width()` and `layout.samples_per_pixel()` are used; `layout.height()` is
-    /// ignored.
+    /// This scanline adapter ignores the layout height.
     #[inline]
     #[must_use]
     pub fn new(layout: Layout, width: FloatWidth, order: ByteOrder) -> Self {
-        let inner = RowCodec::new(layout);
+        Self::from_predictor(Predictor3::new(layout), width, order)
+    }
+    fn from_predictor(inner: Predictor3, width: FloatWidth, order: ByteOrder) -> Self {
         Self {
             row_bytes: inner.row_bytes(width),
             inner,
@@ -1058,7 +1091,7 @@ impl ChunkyRowCodec {
             decode_chunky_from_scratch::<B>(
                 dst,
                 scratch,
-                self.inner.spp,
+                self.inner.samples_per_pixel(),
                 self.order,
                 self.inner.simd,
             );
@@ -1089,188 +1122,16 @@ impl ChunkyRowCodec {
 }
 
 // ---------------------------------------------------------------------------
-// Single-row free functions
-// ---------------------------------------------------------------------------
-
-/// Decode one Predictor-3 scanline into band-planar `dst`, leaving `src` intact.
-///
-/// `src` must hold at least [`layout.float_row_bytes(T::WIDTH)`](Layout::float_row_bytes) bytes,
-/// `dst` at least [`layout.samples_per_row()`](Layout::samples_per_row) elements (band `b` at
-/// `dst[b * width + x]`), and `scratch` at least [`scratch_len`]`(layout, T::WIDTH)` bytes.
-/// Only `layout.width()` and `layout.samples_per_pixel()` are used (`layout.height()` is
-/// ignored).
-///
-/// For decoding many scanlines in a loop, prefer [`RowCodec`] to hoist SIMD feature detection.
-///
-/// # Errors
-/// [`Error::BufferTooSmall`](crate::Error::BufferTooSmall) if `src`, `dst` or `scratch` is too
-/// short; nothing is written in that case.
-///
-/// # Examples
-/// ```
-/// use deltiff::{predictor3, Layout};
-///
-/// let layout = Layout::row(2, 1)?;
-/// let row = [0x3F, 0x01, 0x40, 0x80, 0, 0, 0, 0];
-/// let mut scratch = [0u8; 8];
-/// let mut out = [0f32; 2];
-/// predictor3::decode_row_to_planar(&row, layout, &mut out, &mut scratch)?;
-/// assert_eq!(out, [1.0, 2.0]);
-/// # Ok::<(), deltiff::Error>(())
-/// ```
-#[inline]
-pub fn decode_row_to_planar<T: FloatSample>(
-    src: &[u8],
-    layout: Layout,
-    dst: &mut [T],
-    scratch: &mut [u8],
-) -> Result<()> {
-    RowCodec::new(layout).decode_row_to_planar(src, dst, scratch)
-}
-
-/// Like [`decode_row_to_planar`], but uses `buf` as the working space (destroying its first
-/// scanline of bytes, leaving trailing bytes untouched). Needs no scratch.
-///
-/// For decoding many scanlines in a loop, prefer [`RowCodec`] to hoist SIMD feature detection.
-///
-/// # Errors
-/// [`Error::BufferTooSmall`](crate::Error::BufferTooSmall) if `buf` or `dst` is too short;
-/// nothing is written in that case.
-///
-/// # Examples
-/// ```
-/// use deltiff::{predictor3, Layout};
-///
-/// let layout = Layout::row(2, 1)?;
-/// let mut row = [0x3F, 0x01, 0x40, 0x80, 0, 0, 0, 0];
-/// let mut out = [0f32; 2];
-/// predictor3::decode_row_to_planar_in_place(&mut row, layout, &mut out)?;
-/// assert_eq!(out, [1.0, 2.0]);
-/// # Ok::<(), deltiff::Error>(())
-/// ```
-#[inline]
-pub fn decode_row_to_planar_in_place<T: FloatSample>(
-    buf: &mut [u8],
-    layout: Layout,
-    dst: &mut [T],
-) -> Result<()> {
-    RowCodec::new(layout).decode_row_to_planar_in_place(buf, dst)
-}
-
-/// Undo Predictor 3 in place on one scanline, yielding raw **chunky** bytes in `order`.
-///
-/// Only `layout.width()` and `layout.samples_per_pixel()` are used (`layout.height()` is
-/// ignored). For decoding many scanlines in a loop, prefer [`ChunkyRowCodec`].
-///
-/// # Errors
-/// [`Error::BufferTooSmall`](crate::Error::BufferTooSmall) if `buf` or `scratch` is too short;
-/// `buf` is left unmodified in that case.
-///
-/// # Examples
-/// ```
-/// use deltiff::{predictor3, ByteOrder, FloatWidth, Layout};
-///
-/// let layout = Layout::row(2, 1)?;
-/// let mut row = [0x3F, 0x01, 0x40, 0x80, 0, 0, 0, 0];
-/// let mut scratch = [0u8; 8];
-/// predictor3::decode_row_chunky_in_place(
-///     &mut row,
-///     layout,
-///     FloatWidth::F32,
-///     ByteOrder::Little,
-///     &mut scratch,
-/// )?;
-/// let expected: Vec<u8> = [1.0f32, 2.0].iter().flat_map(|v| v.to_le_bytes()).collect();
-/// assert_eq!(row.as_slice(), expected.as_slice());
-/// # Ok::<(), deltiff::Error>(())
-/// ```
-#[inline]
-pub fn decode_row_chunky_in_place(
-    buf: &mut [u8],
-    layout: Layout,
-    width: FloatWidth,
-    order: ByteOrder,
-    scratch: &mut [u8],
-) -> Result<()> {
-    RowCodec::new(layout).decode_row_chunky_in_place(buf, width, order, scratch)
-}
-
-/// Encode one band-planar typed scanline (`src[band * width + x]`) into Predictor-3 bytes
-/// `dst`; the inverse of [`decode_row_to_planar`].
-///
-/// Only `layout.width()` and `layout.samples_per_pixel()` are used (`layout.height()` is
-/// ignored). For encoding many scanlines in a loop, prefer [`RowCodec`].
-///
-/// # Errors
-/// [`Error::BufferTooSmall`](crate::Error::BufferTooSmall) if `src`, `dst` or `scratch` is too
-/// short; nothing is written in that case.
-///
-/// # Examples
-/// ```
-/// use deltiff::{predictor3, Layout};
-///
-/// let layout = Layout::row(2, 1)?;
-/// let mut row = [0u8; 8];
-/// let mut scratch = [0u8; 8];
-/// predictor3::encode_row_from_planar(&[1.0f32, 2.0], layout, &mut row, &mut scratch)?;
-/// assert_eq!(row, [0x3F, 0x01, 0x40, 0x80, 0, 0, 0, 0]);
-/// # Ok::<(), deltiff::Error>(())
-/// ```
-#[inline]
-pub fn encode_row_from_planar<T: FloatSample>(
-    src: &[T],
-    layout: Layout,
-    dst: &mut [u8],
-    scratch: &mut [u8],
-) -> Result<()> {
-    RowCodec::new(layout).encode_row_from_planar(src, dst, scratch)
-}
-
-/// Apply Predictor 3 in place to one **chunky** scanline of `width`-byte floating-point samples
-/// in `order`; the inverse of [`decode_row_chunky_in_place`].
-///
-/// Only `layout.width()` and `layout.samples_per_pixel()` are used (`layout.height()` is
-/// ignored). For encoding many scanlines in a loop, prefer [`ChunkyRowCodec`].
-///
-/// # Errors
-/// [`Error::BufferTooSmall`](crate::Error::BufferTooSmall) if `buf` or `scratch` is too short;
-/// `buf` is left unmodified in that case.
-///
-/// # Examples
-/// ```
-/// use deltiff::{predictor3, ByteOrder, FloatWidth, Layout};
-///
-/// let layout = Layout::row(2, 1)?;
-/// let mut row: Vec<u8> = [1.0f32, 2.0].iter().flat_map(|v| v.to_le_bytes()).collect();
-/// let mut scratch = [0u8; 8];
-/// predictor3::encode_row_chunky_in_place(
-///     &mut row,
-///     layout,
-///     FloatWidth::F32,
-///     ByteOrder::Little,
-///     &mut scratch,
-/// )?;
-/// assert_eq!(row, [0x3F, 0x01, 0x40, 0x80, 0, 0, 0, 0]);
-/// # Ok::<(), deltiff::Error>(())
-/// ```
-#[inline]
-pub fn encode_row_chunky_in_place(
-    buf: &mut [u8],
-    layout: Layout,
-    width: FloatWidth,
-    order: ByteOrder,
-    scratch: &mut [u8],
-) -> Result<()> {
-    RowCodec::new(layout).encode_row_chunky_in_place(buf, width, order, scratch)
-}
-
-// ---------------------------------------------------------------------------
 // Whole-tile decode
 // ---------------------------------------------------------------------------
 
 /// Decode every row of a validated, non-empty layout using the shared single-row kernel.
-fn decode_rows<T: FloatSample>(mut rows: Rows<'_>, l: Layout, dst: &mut [T]) {
-    let simd = SimdToken::detect();
+fn decode_rows<T: FloatSample>(
+    mut rows: Rows<'_>,
+    l: Layout,
+    dst: &mut [T],
+    simd: Option<SimdToken>,
+) {
     let (w, spp, spr, pixels) = (
         l.width(),
         l.samples_per_pixel(),
@@ -1290,295 +1151,306 @@ fn check_decode<T: FloatSample>(src_len: usize, l: Layout, dst_len: usize) -> Re
     Ok(l.float_row_bytes(T::WIDTH))
 }
 
-/// Decode a Predictor-3 tile into band-planar `dst`, leaving `src` intact.
-///
-/// `src` must hold at least [`layout.float_byte_len(T::WIDTH)`](Layout::float_byte_len) bytes,
-/// `dst` at least [`layout.sample_count()`](Layout::sample_count) elements and `scratch` at
-/// least [`scratch_len`]`(layout, T::WIDTH)` bytes. See the [module docs](self) for the
-/// band-planar layout.
-///
-/// # Errors
-/// [`Error::BufferTooSmall`](crate::Error::BufferTooSmall) if `src`, `dst` or `scratch` is too
-/// short; nothing is written in that case.
-///
-/// # Examples
-/// ```
-/// use deltiff::{predictor3, FloatWidth, Layout};
-///
-/// // One row of [1.0, 2.0] as f64, Predictor-3 encoded.
-/// let layout = Layout::planar(2, 1)?;
-/// let tile = [0x3F, 0x01, 0xB0, 0x10, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
-/// let mut scratch = [0u8; 16];
-/// assert_eq!(predictor3::scratch_len(layout, FloatWidth::F64), scratch.len());
-/// let mut out = [0f64; 2];
-/// predictor3::decode_to_planar(&tile, layout, &mut out, &mut scratch)?;
-/// assert_eq!(out, [1.0, 2.0]);
-/// # Ok::<(), deltiff::Error>(())
-/// ```
-pub fn decode_to_planar<T: FloatSample>(
-    src: &[u8],
-    layout: Layout,
-    dst: &mut [T],
-    scratch: &mut [u8],
-) -> Result<()> {
-    let row_bytes = check_decode::<T>(src.len(), layout, dst.len())?;
-    let rows = Rows::copying(src, scratch, row_bytes)?;
-    if layout.sample_count() > 0 {
-        decode_rows(rows, layout, dst);
+impl Predictor3 {
+    /// Decode one immutable scanline to chunky bytes using one row of scratch.
+    pub fn decode_row(
+        &self,
+        src: &[u8],
+        dst: &mut [u8],
+        width: FloatWidth,
+        order: ByteOrder,
+        scratch: &mut [u8],
+    ) -> Result<()> {
+        ChunkyRowCodec::from_predictor(*self, width, order).decode_row_into(src, dst, scratch)
     }
-    Ok(())
+    /// Decode a Predictor-3 tile into band-planar `dst`, leaving `src` intact.
+    ///
+    /// `src` must hold at least [`layout.float_byte_len(T::WIDTH)`](Layout::float_byte_len) bytes,
+    /// `dst` at least [`layout.sample_count()`](Layout::sample_count) elements and `scratch` at
+    /// least [`Predictor3::scratch_len`]`(layout, T::WIDTH)` bytes. See the [module docs](self) for the
+    /// band-planar layout.
+    ///
+    /// # Errors
+    /// [`Error::BufferTooSmall`](crate::Error::BufferTooSmall) if `src`, `dst` or `scratch` is too
+    /// short; nothing is written in that case.
+    ///
+    /// # Examples
+    /// ```
+    /// use deltiff::{Predictor3, FloatWidth, Layout};
+    ///
+    /// // One row of [1.0, 2.0] as f64, Predictor-3 encoded.
+    /// let layout = Layout::planar(2, 1)?;
+    /// let tile = [0x3F, 0x01, 0xB0, 0x10, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    /// let mut scratch = [0u8; 16];
+    /// assert_eq!(Predictor3::new(layout).scratch_len(FloatWidth::F64), scratch.len());
+    /// let mut out = [0f64; 2];
+    /// Predictor3::new(layout).decode_to_planar(&tile, &mut out, &mut scratch)?;
+    /// assert_eq!(out, [1.0, 2.0]);
+    /// # Ok::<(), deltiff::Error>(())
+    /// ```
+    pub fn decode_to_planar<T: FloatSample>(
+        &self,
+        src: &[u8],
+        dst: &mut [T],
+        scratch: &mut [u8],
+    ) -> Result<()> {
+        let layout = self.layout;
+        let row_bytes = check_decode::<T>(src.len(), layout, dst.len())?;
+        let rows = Rows::copying(src, scratch, row_bytes)?;
+        if layout.sample_count() > 0 {
+            decode_rows(rows, layout, dst, self.simd);
+        }
+        Ok(())
+    }
+
+    /// Like [`Predictor3::decode_to_planar`], but uses `buf` as the working space: its contents are destroyed
+    /// (bytes past the tile are left untouched). Needs no scratch.
+    ///
+    /// # Errors
+    /// [`Error::BufferTooSmall`](crate::Error::BufferTooSmall) if `buf` or `dst` is too short;
+    /// nothing is written in that case.
+    ///
+    /// # Examples
+    /// ```
+    /// use deltiff::{Predictor3, Layout};
+    ///
+    /// // binary16 [1.0, 2.0] = [0x3C00, 0x4000], Predictor-3 encoded.
+    /// let mut tile = [0x3C, 0x04, 0xC0, 0x00];
+    /// let mut out = [0u16; 2];
+    /// Predictor3::new(Layout::planar(2, 1)?).decode_to_planar_in_place(&mut tile, &mut out)?;
+    /// assert_eq!(out, [0x3C00, 0x4000]);
+    /// # Ok::<(), deltiff::Error>(())
+    /// ```
+    pub fn decode_to_planar_in_place<T: FloatSample>(
+        &self,
+        buf: &mut [u8],
+        dst: &mut [T],
+    ) -> Result<()> {
+        let layout = self.layout;
+        let row_bytes = check_decode::<T>(buf.len(), layout, dst.len())?;
+        if layout.sample_count() > 0 {
+            decode_rows(Rows::in_place(buf, row_bytes), layout, dst, self.simd);
+        }
+        Ok(())
+    }
+
+    fn decode_chunky<const B: usize>(&self, buf: &mut [u8], order: ByteOrder, scratch: &mut [u8]) {
+        let l = self.layout;
+        let simd = self.simd;
+        let row_bytes = l.samples_per_row() * B;
+        for row in buf[..row_bytes * l.height()].chunks_exact_mut(row_bytes) {
+            decode_row_chunky::<B>(row, scratch, l.samples_per_pixel(), order, simd);
+        }
+    }
+
+    /// Decode an immutable Predictor 3 tile into raw chunky samples in `order`.
+    ///
+    /// Uses one scanline of [`Predictor3::scratch_len`] bytes to reconstruct the byte planes, then
+    /// interleaves them directly into `dst`. Both `src` and `dst` must hold at least
+    /// `layout.float_byte_len(width)` bytes. For streaming, use [`ChunkyRowCodec::decode_row_into`].
+    ///
+    /// # Errors
+    /// Returns [`Error::BufferTooSmall`](crate::Error::BufferTooSmall) before writing
+    /// anything if any buffer is too short, including scratch for a zero-height tile.
+    pub fn decode(
+        &self,
+        src: &[u8],
+        dst: &mut [u8],
+        width: FloatWidth,
+        order: ByteOrder,
+        scratch: &mut [u8],
+    ) -> Result<()> {
+        let layout = self.layout;
+        ChunkyRowCodec::from_predictor(*self, width, order).decode_rows_into(
+            src,
+            dst,
+            scratch,
+            layout.float_byte_len(width),
+        )
+    }
+
+    /// Undo Predictor 3 in place on a tile, yielding raw **chunky** `width`-byte floating-point
+    /// samples in `order`; the inverse of [`Predictor3::encode_chunky_in_place`].
+    ///
+    /// `buf` needs at least [`layout.float_byte_len(width)`](Layout::float_byte_len) bytes (trailing bytes are
+    /// left untouched) and `scratch` at least [`Predictor3::scratch_len`]`(layout, width)` bytes.
+    ///
+    /// # Errors
+    /// [`Error::BufferTooSmall`](crate::Error::BufferTooSmall) if `buf` or `scratch` is too short;
+    /// `buf` is left unmodified in that case.
+    ///
+    /// # Examples
+    /// ```
+    /// use deltiff::{Predictor3, ByteOrder, FloatWidth, Layout};
+    ///
+    /// let layout = Layout::planar(3, 1)?;
+    /// let mut scratch = vec![0u8; Predictor3::new(layout).scratch_len(FloatWidth::F32)];
+    /// let orig: Vec<u8> = [1.0f32, 2.0, 3.0].iter().flat_map(|v| v.to_be_bytes()).collect();
+    /// let mut tile = orig.clone();
+    /// Predictor3::new(layout).encode_chunky_in_place(&mut tile, FloatWidth::F32, ByteOrder::Big, &mut scratch)?;
+    /// Predictor3::new(layout).decode_chunky_in_place(&mut tile, FloatWidth::F32, ByteOrder::Big, &mut scratch)?;
+    /// assert_eq!(tile, orig);
+    /// # Ok::<(), deltiff::Error>(())
+    /// ```
+    pub fn decode_chunky_in_place(
+        &self,
+        buf: &mut [u8],
+        width: FloatWidth,
+        order: ByteOrder,
+        scratch: &mut [u8],
+    ) -> Result<()> {
+        let layout = self.layout;
+        check_len(BufferRole::InPlace, layout.float_byte_len(width), buf.len())?;
+        let scratch = take_row_scratch(scratch, layout.float_row_bytes(width))?;
+        if layout.sample_count() == 0 {
+            return Ok(());
+        }
+        match width {
+            FloatWidth::F16 => self.decode_chunky::<2>(buf, order, scratch),
+            FloatWidth::F32 => self.decode_chunky::<4>(buf, order, scratch),
+            FloatWidth::F64 => self.decode_chunky::<8>(buf, order, scratch),
+            FloatWidth::CF64 => self.decode_chunky::<16>(buf, order, scratch),
+        }
+        Ok(())
+    }
+
+    // ---------------------------------------------------------------------------
+    // Whole-tile encode
+    // ---------------------------------------------------------------------------
+
+    fn encode_chunky<const B: usize>(&self, buf: &mut [u8], order: ByteOrder, scratch: &mut [u8]) {
+        let l = self.layout;
+        let simd = self.simd;
+        let row_bytes = l.samples_per_row() * B;
+        for row in buf[..row_bytes * l.height()].chunks_exact_mut(row_bytes) {
+            encode_row_chunky::<B>(row, scratch, l.samples_per_pixel(), order, simd);
+        }
+    }
+
+    fn encode_planar<const B: usize, T: FloatSample>(
+        &self,
+        src: &[T],
+        dst: &mut [u8],
+        scratch: &mut [u8],
+    ) {
+        let l = self.layout;
+        let simd = self.simd;
+        let (w, spp, pixels) = (l.width(), l.samples_per_pixel(), l.pixels());
+        let row_bytes = l.samples_per_row() * B;
+        for (y, row) in dst[..row_bytes * l.height()]
+            .chunks_exact_mut(row_bytes)
+            .enumerate()
+        {
+            encode_row_from_planar_strided::<B, T>(
+                &src[y * w..],
+                w,
+                spp,
+                pixels,
+                row,
+                scratch,
+                simd,
+            );
+        }
+    }
+
+    /// Encode a band-planar typed tile into Predictor-3 bytes; the inverse of
+    /// [`Predictor3::decode_to_planar`].
+    ///
+    /// `src` needs at least [`layout.sample_count()`](Layout::sample_count) elements, `dst` at
+    /// least [`layout.float_byte_len(T::WIDTH)`](Layout::float_byte_len) bytes and `scratch` at least
+    /// [`Predictor3::scratch_len`]`(layout, T::WIDTH)` bytes.
+    ///
+    /// # Errors
+    /// [`Error::BufferTooSmall`](crate::Error::BufferTooSmall) if `src`, `dst` or `scratch` is too
+    /// short; nothing is written in that case.
+    ///
+    /// # Examples
+    /// ```
+    /// use deltiff::{Predictor3, Layout};
+    ///
+    /// // 1.0 = 0x3F800000, 2.0 = 0x40000000: MSB-first planes [3F 40][80 00][00 00][00 00],
+    /// // differenced bytewise across the row.
+    /// let mut tile = [0u8; 8];
+    /// let mut scratch = [0u8; 8];
+    /// Predictor3::new(Layout::planar(2, 1)?).encode_from_planar(&[1.0f32, 2.0], &mut tile, &mut scratch)?;
+    /// assert_eq!(tile, [0x3F, 0x01, 0x40, 0x80, 0, 0, 0, 0]);
+    /// # Ok::<(), deltiff::Error>(())
+    /// ```
+    pub fn encode_from_planar<T: FloatSample>(
+        &self,
+        src: &[T],
+        dst: &mut [u8],
+        scratch: &mut [u8],
+    ) -> Result<()> {
+        let layout = self.layout;
+        check_len(BufferRole::Input, layout.sample_count(), src.len())?;
+        check_len(
+            BufferRole::Output,
+            layout.float_byte_len(T::WIDTH),
+            dst.len(),
+        )?;
+        let scratch = take_row_scratch(scratch, layout.float_row_bytes(T::WIDTH))?;
+        if layout.sample_count() == 0 {
+            return Ok(());
+        }
+        match T::WIDTH {
+            FloatWidth::F16 => self.encode_planar::<2, T>(src, dst, scratch),
+            FloatWidth::F32 => self.encode_planar::<4, T>(src, dst, scratch),
+            FloatWidth::F64 => self.encode_planar::<8, T>(src, dst, scratch),
+            FloatWidth::CF64 => self.encode_planar::<16, T>(src, dst, scratch),
+        }
+        Ok(())
+    }
+
+    /// Apply Predictor 3 in place to a **chunky** tile of `width`-byte floating-point samples in
+    /// `order` (see the [module docs](self)); the inverse of [`Predictor3::decode_chunky_in_place`].
+    ///
+    /// `buf` needs at least [`layout.float_byte_len(width)`](Layout::float_byte_len) bytes (trailing
+    /// bytes are left untouched) and `scratch` at least [`Predictor3::scratch_len`]`(layout, width)` bytes.
+    ///
+    /// # Errors
+    /// [`Error::BufferTooSmall`](crate::Error::BufferTooSmall) if `buf` or `scratch` is too short;
+    /// `buf` is left unmodified in that case.
+    ///
+    /// # Examples
+    /// ```
+    /// use deltiff::{Predictor3, ByteOrder, FloatWidth, Layout};
+    ///
+    /// let layout = Layout::planar(3, 1)?;
+    /// let mut scratch = vec![0u8; Predictor3::new(layout).scratch_len(FloatWidth::F32)];
+    /// let mut tile: Vec<u8> = [1.0f32, 2.0, 3.0].iter().flat_map(|v| v.to_le_bytes()).collect();
+    /// Predictor3::new(layout).encode_chunky_in_place(&mut tile, FloatWidth::F32, ByteOrder::Little, &mut scratch)?;
+    ///
+    /// let mut out = [0f32; 3];
+    /// Predictor3::new(layout).decode_to_planar(&tile, &mut out, &mut scratch)?;
+    /// assert_eq!(out, [1.0, 2.0, 3.0]);
+    /// # Ok::<(), deltiff::Error>(())
+    /// ```
+    pub fn encode_chunky_in_place(
+        &self,
+        buf: &mut [u8],
+        width: FloatWidth,
+        order: ByteOrder,
+        scratch: &mut [u8],
+    ) -> Result<()> {
+        let layout = self.layout;
+        check_len(BufferRole::InPlace, layout.float_byte_len(width), buf.len())?;
+        let scratch = take_row_scratch(scratch, layout.float_row_bytes(width))?;
+        if layout.sample_count() == 0 {
+            return Ok(());
+        }
+        match width {
+            FloatWidth::F16 => self.encode_chunky::<2>(buf, order, scratch),
+            FloatWidth::F32 => self.encode_chunky::<4>(buf, order, scratch),
+            FloatWidth::F64 => self.encode_chunky::<8>(buf, order, scratch),
+            FloatWidth::CF64 => self.encode_chunky::<16>(buf, order, scratch),
+        }
+        Ok(())
+    }
 }
-
-/// Like [`decode_to_planar`], but uses `buf` as the working space: its contents are destroyed
-/// (bytes past the tile are left untouched). Needs no scratch.
-///
-/// # Errors
-/// [`Error::BufferTooSmall`](crate::Error::BufferTooSmall) if `buf` or `dst` is too short;
-/// nothing is written in that case.
-///
-/// # Examples
-/// ```
-/// use deltiff::{predictor3, Layout};
-///
-/// // binary16 [1.0, 2.0] = [0x3C00, 0x4000], Predictor-3 encoded.
-/// let mut tile = [0x3C, 0x04, 0xC0, 0x00];
-/// let mut out = [0u16; 2];
-/// predictor3::decode_to_planar_in_place(&mut tile, Layout::planar(2, 1)?, &mut out)?;
-/// assert_eq!(out, [0x3C00, 0x4000]);
-/// # Ok::<(), deltiff::Error>(())
-/// ```
-pub fn decode_to_planar_in_place<T: FloatSample>(
-    buf: &mut [u8],
-    layout: Layout,
-    dst: &mut [T],
-) -> Result<()> {
-    let row_bytes = check_decode::<T>(buf.len(), layout, dst.len())?;
-    if layout.sample_count() > 0 {
-        decode_rows(Rows::in_place(buf, row_bytes), layout, dst);
-    }
-    Ok(())
-}
-
-fn decode_chunky<const B: usize>(buf: &mut [u8], l: Layout, order: ByteOrder, scratch: &mut [u8]) {
-    let simd = SimdToken::detect();
-    let row_bytes = l.samples_per_row() * B;
-    for row in buf[..row_bytes * l.height()].chunks_exact_mut(row_bytes) {
-        decode_row_chunky::<B>(row, scratch, l.samples_per_pixel(), order, simd);
-    }
-}
-
-/// Decode an immutable Predictor 3 tile into raw chunky samples in `order`.
-///
-/// Uses one scanline of [`scratch_len`] bytes to reconstruct the byte planes, then
-/// interleaves them directly into `dst`. Both `src` and `dst` must hold at least
-/// `layout.float_byte_len(width)` bytes. For streaming, use [`ChunkyRowCodec::decode_row_into`].
-///
-/// # Errors
-/// Returns [`Error::BufferTooSmall`](crate::Error::BufferTooSmall) before writing
-/// anything if any buffer is too short, including scratch for a zero-height tile.
-pub fn decode_chunky_into(
-    src: &[u8],
-    dst: &mut [u8],
-    layout: Layout,
-    width: FloatWidth,
-    order: ByteOrder,
-    scratch: &mut [u8],
-) -> Result<()> {
-    ChunkyRowCodec::new(layout, width, order).decode_rows_into(
-        src,
-        dst,
-        scratch,
-        layout.float_byte_len(width),
-    )
-}
-
-/// Undo Predictor 3 in place on a tile, yielding raw **chunky** `width`-byte floating-point
-/// samples in `order`; the inverse of [`encode_chunky_in_place`].
-///
-/// `buf` needs at least [`layout.float_byte_len(width)`](Layout::float_byte_len) bytes (trailing bytes are
-/// left untouched) and `scratch` at least [`scratch_len`]`(layout, width)` bytes.
-///
-/// # Errors
-/// [`Error::BufferTooSmall`](crate::Error::BufferTooSmall) if `buf` or `scratch` is too short;
-/// `buf` is left unmodified in that case.
-///
-/// # Examples
-/// ```
-/// use deltiff::{predictor3, ByteOrder, FloatWidth, Layout};
-///
-/// let layout = Layout::planar(3, 1)?;
-/// let mut scratch = vec![0u8; predictor3::scratch_len(layout, FloatWidth::F32)];
-/// let orig: Vec<u8> = [1.0f32, 2.0, 3.0].iter().flat_map(|v| v.to_be_bytes()).collect();
-/// let mut tile = orig.clone();
-/// predictor3::encode_chunky_in_place(
-///     &mut tile,
-///     layout,
-///     FloatWidth::F32,
-///     ByteOrder::Big,
-///     &mut scratch,
-/// )?;
-/// predictor3::decode_chunky_in_place(
-///     &mut tile,
-///     layout,
-///     FloatWidth::F32,
-///     ByteOrder::Big,
-///     &mut scratch,
-/// )?;
-/// assert_eq!(tile, orig);
-/// # Ok::<(), deltiff::Error>(())
-/// ```
-pub fn decode_chunky_in_place(
-    buf: &mut [u8],
-    layout: Layout,
-    width: FloatWidth,
-    order: ByteOrder,
-    scratch: &mut [u8],
-) -> Result<()> {
-    check_len(BufferRole::InPlace, layout.float_byte_len(width), buf.len())?;
-    let scratch = take_row_scratch(scratch, layout.float_row_bytes(width))?;
-    if layout.sample_count() == 0 {
-        return Ok(());
-    }
-    match width {
-        FloatWidth::F16 => decode_chunky::<2>(buf, layout, order, scratch),
-        FloatWidth::F32 => decode_chunky::<4>(buf, layout, order, scratch),
-        FloatWidth::F64 => decode_chunky::<8>(buf, layout, order, scratch),
-        FloatWidth::CF64 => decode_chunky::<16>(buf, layout, order, scratch),
-    }
-    Ok(())
-}
-
-// ---------------------------------------------------------------------------
-// Whole-tile encode
-// ---------------------------------------------------------------------------
-
-fn encode_chunky<const B: usize>(buf: &mut [u8], l: Layout, order: ByteOrder, scratch: &mut [u8]) {
-    let simd = SimdToken::detect();
-    let row_bytes = l.samples_per_row() * B;
-    for row in buf[..row_bytes * l.height()].chunks_exact_mut(row_bytes) {
-        encode_row_chunky::<B>(row, scratch, l.samples_per_pixel(), order, simd);
-    }
-}
-
-fn encode_planar<const B: usize, T: FloatSample>(
-    src: &[T],
-    l: Layout,
-    dst: &mut [u8],
-    scratch: &mut [u8],
-) {
-    let simd = SimdToken::detect();
-    let (w, spp, pixels) = (l.width(), l.samples_per_pixel(), l.pixels());
-    let row_bytes = l.samples_per_row() * B;
-    for (y, row) in dst[..row_bytes * l.height()]
-        .chunks_exact_mut(row_bytes)
-        .enumerate()
-    {
-        encode_row_from_planar_strided::<B, T>(&src[y * w..], w, spp, pixels, row, scratch, simd);
-    }
-}
-
-/// Encode a band-planar typed tile into Predictor-3 bytes; the inverse of
-/// [`decode_to_planar`].
-///
-/// `src` needs at least [`layout.sample_count()`](Layout::sample_count) elements, `dst` at
-/// least [`layout.float_byte_len(T::WIDTH)`](Layout::float_byte_len) bytes and `scratch` at least
-/// [`scratch_len`]`(layout, T::WIDTH)` bytes.
-///
-/// # Errors
-/// [`Error::BufferTooSmall`](crate::Error::BufferTooSmall) if `src`, `dst` or `scratch` is too
-/// short; nothing is written in that case.
-///
-/// # Examples
-/// ```
-/// use deltiff::{predictor3, Layout};
-///
-/// // 1.0 = 0x3F800000, 2.0 = 0x40000000: MSB-first planes [3F 40][80 00][00 00][00 00],
-/// // differenced bytewise across the row.
-/// let mut tile = [0u8; 8];
-/// let mut scratch = [0u8; 8];
-/// predictor3::encode_from_planar(&[1.0f32, 2.0], Layout::planar(2, 1)?, &mut tile, &mut scratch)?;
-/// assert_eq!(tile, [0x3F, 0x01, 0x40, 0x80, 0, 0, 0, 0]);
-/// # Ok::<(), deltiff::Error>(())
-/// ```
-pub fn encode_from_planar<T: FloatSample>(
-    src: &[T],
-    layout: Layout,
-    dst: &mut [u8],
-    scratch: &mut [u8],
-) -> Result<()> {
-    check_len(BufferRole::Input, layout.sample_count(), src.len())?;
-    check_len(
-        BufferRole::Output,
-        layout.float_byte_len(T::WIDTH),
-        dst.len(),
-    )?;
-    let scratch = take_row_scratch(scratch, layout.float_row_bytes(T::WIDTH))?;
-    if layout.sample_count() == 0 {
-        return Ok(());
-    }
-    match T::WIDTH {
-        FloatWidth::F16 => encode_planar::<2, T>(src, layout, dst, scratch),
-        FloatWidth::F32 => encode_planar::<4, T>(src, layout, dst, scratch),
-        FloatWidth::F64 => encode_planar::<8, T>(src, layout, dst, scratch),
-        FloatWidth::CF64 => encode_planar::<16, T>(src, layout, dst, scratch),
-    }
-    Ok(())
-}
-
-/// Apply Predictor 3 in place to a **chunky** tile of `width`-byte floating-point samples in
-/// `order` (see the [module docs](self)); the inverse of [`decode_chunky_in_place`].
-///
-/// `buf` needs at least [`layout.float_byte_len(width)`](Layout::float_byte_len) bytes (trailing
-/// bytes are left untouched) and `scratch` at least [`scratch_len`]`(layout, width)` bytes.
-///
-/// # Errors
-/// [`Error::BufferTooSmall`](crate::Error::BufferTooSmall) if `buf` or `scratch` is too short;
-/// `buf` is left unmodified in that case.
-///
-/// # Examples
-/// ```
-/// use deltiff::{predictor3, ByteOrder, FloatWidth, Layout};
-///
-/// let layout = Layout::planar(3, 1)?;
-/// let mut scratch = vec![0u8; predictor3::scratch_len(layout, FloatWidth::F32)];
-/// let mut tile: Vec<u8> = [1.0f32, 2.0, 3.0].iter().flat_map(|v| v.to_le_bytes()).collect();
-/// predictor3::encode_chunky_in_place(
-///     &mut tile,
-///     layout,
-///     FloatWidth::F32,
-///     ByteOrder::Little,
-///     &mut scratch,
-/// )?;
-///
-/// let mut out = [0f32; 3];
-/// predictor3::decode_to_planar(&tile, layout, &mut out, &mut scratch)?;
-/// assert_eq!(out, [1.0, 2.0, 3.0]);
-/// # Ok::<(), deltiff::Error>(())
-/// ```
-pub fn encode_chunky_in_place(
-    buf: &mut [u8],
-    layout: Layout,
-    width: FloatWidth,
-    order: ByteOrder,
-    scratch: &mut [u8],
-) -> Result<()> {
-    check_len(BufferRole::InPlace, layout.float_byte_len(width), buf.len())?;
-    let scratch = take_row_scratch(scratch, layout.float_row_bytes(width))?;
-    if layout.sample_count() == 0 {
-        return Ok(());
-    }
-    match width {
-        FloatWidth::F16 => encode_chunky::<2>(buf, layout, order, scratch),
-        FloatWidth::F32 => encode_chunky::<4>(buf, layout, order, scratch),
-        FloatWidth::F64 => encode_chunky::<8>(buf, layout, order, scratch),
-        FloatWidth::CF64 => encode_chunky::<16>(buf, layout, order, scratch),
-    }
-    Ok(())
-}
-
 #[test]
 fn codec_identity_ignores_backend() {
-    let auto = RowCodec::new(Layout::new(4, 1, 3).unwrap());
-    crate::tests::assert_same_codec(auto, RowCodec { simd: None, ..auto });
-    assert_ne!(auto, RowCodec::new(Layout::new(3, 1, 4).unwrap()));
+    let auto = Predictor3::new(Layout::new(4, 1, 3).unwrap());
+    crate::tests::assert_same_codec(auto, Predictor3 { simd: None, ..auto });
+    assert_ne!(auto, Predictor3::new(Layout::new(3, 1, 4).unwrap()));
 }
